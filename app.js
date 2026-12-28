@@ -14,15 +14,19 @@ function radarBeforeLayer(){const layers=map.getStyle().layers||[];
   const l=layers.find(x=>['transportation','building','aeroway'].includes(x['source-layer'])||x.type==='fill-extrusion'||x.type==='symbol');
   return l?l.id:firstLabelLayer()}
 // Map style tidy-up for 3D (V0.3.7)
-// - road names and road numbers: one per road section, in its middle, instead of repeating along the road
+// - road numbers: one per road section, in its middle, instead of repeating along the road
+// - street names (V0.3.8): back along the road, but twice as far apart as in the base style,
+//   so every visible named street keeps a name (one in the middle per section hid too many names)
 // - road names and numbers stand upright facing the camera, so in 3D they do not sink behind the road
 // - 3D buildings fully opaque with fixed height: semi-transparent extrusions and height growing with zoom flicker on 3D terrain
+const STREET_NAME_SPACING=500; // px between repeated street names (base style: 250)
 function tidyStyle(){const layers=map.getStyle().layers||[];
   for(const l of layers){try{
     if(l.type==='symbol'&&l['source-layer']==='transportation_name'){
-      map.setLayoutProperty(l.id,'symbol-placement','line-center');
-      if(l.layout&&l.layout['text-field']!==undefined)map.setLayoutProperty(l.id,'text-pitch-alignment','viewport');
-      if(l.layout&&l.layout['icon-image']!==undefined)map.setLayoutProperty(l.id,'icon-pitch-alignment','viewport')}
+      const isShield=!!(l.layout&&l.layout['icon-image']!==undefined);
+      if(isShield){map.setLayoutProperty(l.id,'symbol-placement','line-center');map.setLayoutProperty(l.id,'icon-pitch-alignment','viewport')}
+      else{map.setLayoutProperty(l.id,'symbol-placement','line');map.setLayoutProperty(l.id,'symbol-spacing',STREET_NAME_SPACING)}
+      if(l.layout&&l.layout['text-field']!==undefined)map.setLayoutProperty(l.id,'text-pitch-alignment','viewport')}
     if(l.type==='fill-extrusion'){
       map.setPaintProperty(l.id,'fill-extrusion-opacity',1);
       map.setPaintProperty(l.id,'fill-extrusion-height',['coalesce',['get','render_height'],0]);
