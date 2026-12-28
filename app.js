@@ -155,7 +155,7 @@ function drawProfile(){ensurePanels();if(!profileHost)return;
   if(!profileCanvas){profileHost.textContent='';profileHost.style.background='rgba(16,41,34,.72)';profileHost.style.borderRadius='10px';profileHost.style.padding='4px 8px';profileHost.style.color='#fff';
     profileInfo=document.createElement('div');profileInfo.style.cssText='font-size:13px;line-height:18px;font-weight:600;color:#fff';
     profileCanvas=document.createElement('canvas');profileCanvas.id='xj6-profile';profileCanvas.style.cssText='display:block;width:100%;height:64px';profileHost.append(profileInfo,profileCanvas)}
-  profileInfo.textContent=(route.name?route.name+' • ':'')+fmtKm(route.total)+' • ↑ '+(route.ascent||0)+' m • '+(Number.isFinite(route.min)?Math.round(route.min)+'–'+Math.round(route.max)+' m n.p.m.':'brak wysokości');
+  profileInfo.textContent=(route.name?route.name+' • ':'')+fmtKm(route.total)+' • ↑ '+(route.ascent||0)+' m • '+(Number.isFinite(route.min)?Math.round(route.min)+'–'+Math.round(route.max)+' m n.p.m.':'brak wysokości')+(route.info?' • '+route.info:'');
   const W=Math.max(200,Math.round(profileCanvas.clientWidth||profileHost.clientWidth||600)),H=64,dpr=(typeof window!=='undefined'&&window.devicePixelRatio)||1;
   profileCanvas.width=W*dpr;profileCanvas.height=H*dpr;const ctx=profileCanvas.getContext&&profileCanvas.getContext('2d');if(!ctx||!Number.isFinite(route.min))return;
   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);const pad=4,span=Math.max(1,route.max-route.min);
@@ -170,7 +170,7 @@ function drawProfile(){ensurePanels();if(!profileHost)return;
 function routeProgress(c){if(!route)return;const me=[c.longitude,c.latitude];let best=-1,bd=Infinity;
   for(let i=0;i<route.pts.length;i++){const d=hav(me,route.pts[i]);if(d<bd){bd=d;best=i}}
   const idx=bd<=ROUTE_OFF_M?best:-1;if(idx!==routeIdx){routeIdx=idx;drawProfile()}updateRouteFields()}
-function saveRoute(){try{localStorage.setItem(ROUTE_KEY,JSON.stringify({name:route.name,duration:route.duration||null,pts:route.pts.map(p=>[+p[0].toFixed(6),+p[1].toFixed(6),Number.isFinite(p[2])?Math.round(p[2]*10)/10:null])}))}catch(e){status('Trasa wczytana, ale za duża do zapamiętania po zamknięciu aplikacji')}}
+function saveRoute(){try{localStorage.setItem(ROUTE_KEY,JSON.stringify({name:route.name,info:route.info||null,duration:route.duration||null,pts:route.pts.map(p=>[+p[0].toFixed(6),+p[1].toFixed(6),Number.isFinite(p[2])?Math.round(p[2]*10)/10:null])}))}catch(e){status('Trasa wczytana, ale za duża do zapamiętania po zamknięciu aplikacji')}}
 function setRoute(r,fit){route=r;routeIdx=-1;elevStats(route);drawRouteOnMap(fit);drawProfile();updateRouteFields();if(last)routeProgress(last);updateRouteButtons()}
 function clearRoute(){route=null;routeIdx=-1;try{localStorage.removeItem(ROUTE_KEY)}catch(e){}removeRouteFromMap();drawProfile();updateRouteFields();updateRouteButtons()}
 async function importGpxText(text){const g=parseGpx(text);if(g.pts.length<2){alert('W pliku nie ma trasy (brak punktów trkpt / rtept / wpt).');return false}
@@ -189,15 +189,17 @@ function addRouteButtons(){const ref=$('btnRadar');if(!ref||btnGpx)return;
   ref.after(btnGpx,btnClear,fileInput);updateRouteButtons()}
 function updateRouteButtons(){if(btnClear)btnClear.hidden=!route}
 function loadSavedRoute(){try{const s=JSON.parse(localStorage.getItem(ROUTE_KEY)||'null');if(!s||!Array.isArray(s.pts)||s.pts.length<2)return;
-  const r=buildRoute(s.name||'',s.pts.map(p=>[p[0],p[1],p[2]==null?NaN:p[2]]));if(s.duration)r.duration=s.duration;route=r;elevStats(route)}catch(e){}}
+  const r=buildRoute(s.name||'',s.pts.map(p=>[p[0],p[1],p[2]==null?NaN:p[2]]));if(s.duration)r.duration=s.duration;if(s.info)r.info=s.info;route=r;elevStats(route)}catch(e){}}
 loadSavedRoute();addRouteButtons();drawProfile();updateRouteFields();
 window.XJ6_route={parseGpx,buildRoute,elevStats,gradientExpr,importGpxText,get route(){return route},get idx(){return routeIdx}}; // exposed for testing
-// ---- Route planner (V0.5.0, V0.5.2: Photon search with suggestions and local bias, parallel requests, profile fallback chain) ----
+// ---- Route planner (V0.5.0; V0.5.2: Photon search with suggestions and local bias, parallel requests, profile fallback chain;
+//      V0.5.3: 60 s request limit, live seconds counter, result summary instead of a stale message, curve score in the profile panel) ----
 // Destination search (Photon by komoot, OpenStreetMap data) or a tap on the map, then routing with BRouter (brouter.de, free, no key).
 // Modes: 'curvy' = own BRouter profile (minor paved roads, no motorways) + curvature scoring of alternatives (Kurviger-like),
 //        'fast'  = BRouter car-fast, 'eco' = BRouter car-eco (energy saving).
 const BROUTER='https://brouter.de/brouter',PHOTON='https://photon.komoot.io/api/';
 const SUGGEST_MIN_CHARS=3,SUGGEST_DELAY_MS=500; // suggestions start after 3 letters and a 0.5 s pause in typing
+const ROUTER_TIMEOUT_MS=60000; // one routing request may take at most 60 s, then it is abandoned
 const CURVY_MAX_DETOUR=1.6;   // curvy route may be at most 60% longer than the fastest one
 const CURVY_ALTS=[0,1,2,3];   // BRouter alternatives that are scored for curvature
 const CURVY_FALLBACKS=['moped','car-eco']; // built-in profiles used when the own profile is rejected (moped: no motorways / expressways)
@@ -237,7 +239,7 @@ const CURVY_PROFILE=[
 ''].join('\n');
 let curvyProfileId=null;
 let planMode='curvy';try{const m=localStorage.getItem(MODE_KEY);if(MODE_NAMES[m])planMode=m}catch(e){}
-let planDest=null,pickOnMap=false,planPanel=null,btnPlan=null;
+let planDest=null,pickOnMap=false,planPanel=null,btnPlan=null,planBusy=false;
 // Curvature score: total heading change per km, counting only real bends (10°..150° over 25 m steps; ignores noise and junction U-turns)
 function bearing(a,b){const r=Math.PI/180,y=Math.sin((b[0]-a[0])*r)*Math.cos(b[1]*r),x=Math.cos(a[1]*r)*Math.sin(b[1]*r)-Math.sin(a[1]*r)*Math.cos(b[1]*r)*Math.cos((b[0]-a[0])*r);return Math.atan2(y,x)/r}
 function resample(pts,step){const out=[pts[0]];let acc=0;for(let i=1;i<pts.length;i++){const d=hav(pts[i-1],pts[i]);acc+=d;if(acc>=step){out.push(pts[i]);acc=0}}if(out[out.length-1]!==pts[pts.length-1])out.push(pts[pts.length-1]);return out}
@@ -245,20 +247,25 @@ function curvature(pts){if(!pts||pts.length<3)return 0;const p=resample(pts,25);
   for(let i=1;i<p.length;i++)len+=hav(p[i-1],p[i]);
   for(let i=2;i<p.length;i++){let d=Math.abs(bearing(p[i-1],p[i])-bearing(p[i-2],p[i-1]));if(d>180)d=360-d;if(d>=10&&d<=150)turn+=d}
   return len>0?turn/(len/1000):0}
+// fetch with a time limit, so a slow server never leaves the planner waiting forever
+async function fetchT(url,opt){const c=typeof AbortController!=='undefined'?new AbortController():null;const t=c?setTimeout(()=>c.abort(),ROUTER_TIMEOUT_MS):null;
+  try{return await fetch(url,Object.assign({},opt||{},c?{signal:c.signal}:{}))}
+  catch(e){throw new Error(e&&e.name==='AbortError'?'serwer nie odpowiedział w '+Math.round(ROUTER_TIMEOUT_MS/1000)+' s':(e&&e.message)||'błąd sieci')}
+  finally{if(t)clearTimeout(t)}}
 async function uploadCurvyProfile(){if(curvyProfileId)return curvyProfileId;
-  const r=await fetch(BROUTER+'/profile',{method:'POST',body:CURVY_PROFILE});const txt=await r.text();if(!r.ok)throw new Error('HTTP '+r.status+' '+txt.slice(0,80));
+  const r=await fetchT(BROUTER+'/profile',{method:'POST',body:CURVY_PROFILE});const txt=await r.text();if(!r.ok)throw new Error('HTTP '+r.status+' '+txt.slice(0,80));
   let j;try{j=JSON.parse(txt)}catch(e){throw new Error(txt.slice(0,80))}if(!j||!j.profileid||j.error)throw new Error(String(j&&j.error||'brak id').slice(0,80));curvyProfileId=j.profileid;return curvyProfileId}
 // One BRouter request -> {pts:[[lon,lat,ele]], length m, time s}
 async function brouter(from,to,profile,alt){const url=BROUTER+'?lonlats='+from[0].toFixed(6)+','+from[1].toFixed(6)+'|'+to[0].toFixed(6)+','+to[1].toFixed(6)+'&profile='+encodeURIComponent(profile)+'&alternativeidx='+(alt||0)+'&format=geojson';
-  const r=await fetch(url);const txt=await r.text();if(!r.ok)throw new Error(txt.slice(0,120)||('HTTP '+r.status));
+  const r=await fetchT(url);const txt=await r.text();if(!r.ok)throw new Error(txt.slice(0,120)||('HTTP '+r.status));
   let j;try{j=JSON.parse(txt)}catch(e){throw new Error(txt.slice(0,120))}const f=j.features&&j.features[0];if(!f||!f.geometry||!f.geometry.coordinates)throw new Error('brak trasy');
   const pts=f.geometry.coordinates.map(c=>[c[0],c[1],Number.isFinite(c[2])?c[2]:NaN]);const pr=f.properties||{};
   return{pts,length:Number(pr['track-length'])||NaN,time:Number(pr['total-time'])||NaN,profile,alt}}
 // All alternatives of one profile in parallel; failed alternatives are skipped
 async function alternatives(from,to,prof){const res=await Promise.all(CURVY_ALTS.map(a=>brouter(from,to,prof,a).catch(()=>null)));return res.filter(Boolean)}
 async function planRoute(from,to,mode,say){
-  if(mode==='fast')return Object.assign(await brouter(from,to,'car-fast',0),{used:'car-fast',note:''});
-  if(mode==='eco')return Object.assign(await brouter(from,to,'car-eco',0),{used:'car-eco',note:''});
+  if(mode==='fast'){say('Najszybsza: liczę trasę…');return Object.assign(await brouter(from,to,'car-fast',0),{used:'car-fast',note:''})}
+  if(mode==='eco'){say('Ekonomiczna: liczę trasę…');return Object.assign(await brouter(from,to,'car-eco',0),{used:'car-eco',note:''})}
   say('Kręta: liczę warianty…');
   // reference route and profile upload at the same time
   const [ref,up]=await Promise.all([brouter(from,to,'car-fast',0),uploadCurvyProfile().then(id=>({id}),e=>({err:e.message}))]);
@@ -271,7 +278,7 @@ async function planRoute(from,to,mode,say){
   if(!cands.length)return Object.assign(ref,{used:'car-fast',note:'brak wariantu krętego, pokazano najszybszą'});
   for(const c of cands){c.len=c.length||buildRoute('',c.pts).total;c.curv=curvature(c.pts)}
   const ok=cands.filter(c=>c.len<=refLen*CURVY_MAX_DETOUR);const pool=ok.length?ok:cands;pool.sort((a,b)=>b.curv-a.curv);
-  const best=pool[0];best.used=used;best.note=(note?note+'; ':'')+'zakręty: '+Math.round(best.curv)+'°/km (najszybsza: '+Math.round(curvature(ref.pts))+'°/km)';return best}
+  const best=pool[0];best.used=used;best.info='zakręty '+Math.round(best.curv)+'°/km (najszybsza '+Math.round(curvature(ref.pts))+'°/km)';best.note=note;return best}
 // Photon search with location bias: GPS position (or map centre) so places near you come first.
 // Public demo server: fine for occasional personal searches; results cached, only the latest request is kept.
 const geoCache=new Map();let geoAbort=null;
@@ -317,17 +324,22 @@ function buildPlanner(){if(planPanel)return planPanel;
 function paintModes(){if(!planPanel)return;for(const b of planPanel.querySelectorAll('#xj6-plan-modes button')){const on=b.dataset.mode===planMode;b.style.background=on?'#75b6a0':'#2c4a40';b.style.color=on?'#102922':'#fff'}}
 function setDest(lonlat,name){planDest={lonlat,name:name||(lonlat[1].toFixed(4)+', '+lonlat[0].toFixed(4))};const d=document.getElementById('xj6-plan-dest');if(d)d.textContent='Cel: '+planDest.name}
 function showPlanner(v){buildPlanner();planPanel.hidden=!v;if(!v)pickOnMap=false}
-function planMsg(t){const m=document.getElementById('xj6-plan-msg');if(m)m.textContent=t;status(t)}
-async function runPlan(){if(!planDest){planMsg('Najpierw wybierz cel');return}
-  let from;if(last)from=[last.longitude,last.latitude];else if(map){const c=map.getCenter();from=[c.lng,c.lat];planMsg('Brak GPS – start ze środka mapy')}else{planMsg('Brak pozycji startowej');return}
-  const go=document.getElementById('xj6-plan-go');if(go)go.disabled=true;const t0=Date.now();
-  try{const res=await planRoute(from,planDest.lonlat,planMode,planMsg);
-    // profile actually used is part of the route name, so it is visible in the profile panel
-    const r=buildRoute(MODE_NAMES[planMode]+(planMode==='curvy'?' ('+res.used+')':'')+' → '+planDest.name,res.pts);if(Number.isFinite(res.time))r.duration=res.time;
-    await fillElevations(r,f=>planMsg('Wysokości z terenu '+Math.round(f*100)+'%'));
-    setRoute(r,true);saveRoute();showPlanner(false);
-    status(MODE_NAMES[planMode]+': '+fmtKm(r.total)+(r.duration?', ok. '+fmtDur(r.duration):'')+(res.note?' • '+res.note:'')+' • '+Math.round((Date.now()-t0)/1000)+' s')}
-  catch(e){planMsg('Nie udało się wyznaczyć trasy: '+e.message)}finally{if(go)go.disabled=false}}
+function planMsg(t){const m=document.getElementById('xj6-plan-msg');if(m)m.textContent=t}
+async function runPlan(){if(planBusy)return;if(!planDest){planMsg('Najpierw wybierz cel');return}
+  let from;if(last)from=[last.longitude,last.latitude];else if(map){const c=map.getCenter();from=[c.lng,c.lat]}else{planMsg('Brak pozycji startowej');return}
+  planBusy=true;const go=document.getElementById('xj6-plan-go');if(go)go.disabled=true;const t0=Date.now();let stage='';
+  const secs=()=>Math.round((Date.now()-t0)/1000);
+  const say=t=>{stage=t;planMsg(t+' ('+secs()+' s)')};const tick=setInterval(()=>{if(stage)planMsg(stage+' ('+secs()+' s)')},1000);
+  try{const res=await planRoute(from,planDest.lonlat,planMode,say);
+    // profile actually used is part of the route name; curve score is shown in the profile panel
+    const r=buildRoute(MODE_NAMES[planMode]+(planMode==='curvy'?' ('+res.used+')':'')+' → '+planDest.name,res.pts);if(Number.isFinite(res.time))r.duration=res.time;if(res.info)r.info=res.info;
+    await fillElevations(r,f=>say('Wysokości z terenu '+Math.round(f*100)+'%'));
+    setRoute(r,true);saveRoute();stage='';
+    // summary of the last calculation stays in the panel (no stale "calculating" text)
+    planMsg('Gotowe w '+secs()+' s: '+fmtKm(r.total)+(r.duration?', ok. '+fmtDur(r.duration):'')+(res.info?' • '+res.info:'')+(res.note?' • '+res.note:''));
+    showPlanner(false)}
+  catch(e){stage='';planMsg('Nie udało się wyznaczyć trasy: '+e.message)}
+  finally{clearInterval(tick);planBusy=false;if(go)go.disabled=false}}
 function addPlanButton(){if(btnPlan||!btnGpx)return;btnPlan=document.createElement('button');btnPlan.type='button';btnPlan.className=btnGpx.className;btnPlan.textContent='➤';btnPlan.title='Wyznacz trasę';btnPlan.setAttribute('aria-label','Wyznacz trasę');
   btnPlan.addEventListener('click',()=>{buildPlanner();showPlanner(planPanel.hidden)});btnGpx.before(btnPlan)}
 function onMapClickForPlan(e){if(!pickOnMap||!e||!e.lngLat)return;pickOnMap=false;setDest([e.lngLat.lng,e.lngLat.lat]);showPlanner(true);planMsg('Cel wybrany – wybierz rodzaj trasy i naciśnij Wyznacz')}
