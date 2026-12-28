@@ -80,9 +80,9 @@ function setFix(p){last=p.coords;const a=p.coords.altitude,aAcc=p.coords.altitud
   // Keep the last bearing when stationary instead of snapping back to north
   const bearing=hasHeading?p.coords.heading:map.getBearing();
   map.easeTo({center:point,bearing:bearing,zoom:Math.max(map.getZoom(),mode3d?ZOOM_FOLLOW:12),pitch:mode3d?PITCH_3D:0,duration:750})}
-// ---- GPX route (V0.4.0) ----
+// ---- GPX route (V0.4.0, V0.4.1: readable profile panel, smooth profile, 10 m climb threshold) ----
 // Import a GPX file, draw the route colored by elevation, show the elevation profile and distance / time to the end.
-const ROUTE_KEY='xj6-pwa-route',ROUTE_AVG_KMH=60,ROUTE_OFF_M=300,ELEV_STEP_M=100;
+const ROUTE_KEY='xj6-pwa-route',ROUTE_AVG_KMH=60,ROUTE_OFF_M=300,ELEV_STEP_M=100,ASC_STEP_M=10;
 let route=null; // {name, pts:[[lon,lat,ele]], cum:[m], total, min, max, ascent}
 let routeIdx=-1; // index of the route point nearest to the current GPS position (-1 = off route / unknown)
 function hav(a,b){const R=6371000,r=Math.PI/180,dLat=(b[1]-a[1])*r,dLon=(b[0]-a[0])*r;const s=Math.sin(dLat/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.min(1,Math.sqrt(s)))}
@@ -97,8 +97,8 @@ function parseGpx(text){const pts=[];let name='';const nm=/<name>\s*(?:<!\[CDATA
 function buildRoute(name,pts){const cum=[0];for(let i=1;i<pts.length;i++)cum.push(cum[i-1]+hav(pts[i-1],pts[i]));
   return{name,pts,cum,total:cum[cum.length-1]}}
 function elevStats(r){let min=Infinity,max=-Infinity,asc=0,prev=null;for(const p of r.pts){const e=p[2];if(!Number.isFinite(e))continue;if(e<min)min=e;if(e>max)max=e;
-    // 5 m threshold so GPS / DEM noise does not inflate the total climb
-    if(prev===null)prev=e;else if(e-prev>=5){asc+=e-prev;prev=e}else if(prev-e>=5)prev=e}
+    // V0.4.1: 10 m threshold (was 5 m) so terrain-data noise does not inflate the total climb
+    if(prev===null)prev=e;else if(e-prev>=ASC_STEP_M){asc+=e-prev;prev=e}else if(prev-e>=ASC_STEP_M)prev=e}
   r.min=min;r.max=max;r.ascent=Math.round(asc)}
 // Fill missing elevations from the terrain tiles: sample every ELEV_STEP_M, grouped by tile, then interpolate
 async function fillElevations(r,onProgress){const n=r.pts.length;const missing=r.pts.filter(p=>!Number.isFinite(p[2])).length;if(missing<n*0.5)return;
@@ -146,16 +146,20 @@ function updateRouteFields(){ensurePanels();if(!route){if(distEl)distEl.textCont
   if(distEl)distEl.textContent=fmtKm(left);if(timeEl)timeEl.textContent=fmtDur(left/(ROUTE_AVG_KMH/3.6))}
 // Elevation profile drawn into the existing placeholder (full route; white line = current position)
 function drawProfile(){ensurePanels();if(!profileHost)return;
-  if(!route){if(profileCanvas){profileCanvas.remove();profileCanvas=null}if(profileInfo){profileInfo.remove();profileInfo=null}profileHost.textContent=profileOrig;return}
-  if(!profileCanvas){profileHost.textContent='';profileInfo=document.createElement('div');profileInfo.style.cssText='font-size:12px;line-height:16px;opacity:.9';
+  if(!route){if(profileCanvas){profileCanvas.remove();profileCanvas=null}if(profileInfo){profileInfo.remove();profileInfo=null}for(const k of ['background','borderRadius','padding','color'])profileHost.style[k]='';profileHost.textContent=profileOrig;return}
+  if(!profileCanvas){profileHost.textContent='';profileHost.style.background='rgba(16,41,34,.72)';profileHost.style.borderRadius='10px';profileHost.style.padding='4px 8px';profileHost.style.color='#fff';
+    profileInfo=document.createElement('div');profileInfo.style.cssText='font-size:13px;line-height:18px;font-weight:600;color:#fff';
     profileCanvas=document.createElement('canvas');profileCanvas.id='xj6-profile';profileCanvas.style.cssText='display:block;width:100%;height:64px';profileHost.append(profileInfo,profileCanvas)}
   profileInfo.textContent=(route.name?route.name+' • ':'')+fmtKm(route.total)+' • ↑ '+(route.ascent||0)+' m • '+(Number.isFinite(route.min)?Math.round(route.min)+'–'+Math.round(route.max)+' m n.p.m.':'brak wysokości');
   const W=Math.max(200,Math.round(profileCanvas.clientWidth||profileHost.clientWidth||600)),H=64,dpr=(typeof window!=='undefined'&&window.devicePixelRatio)||1;
   profileCanvas.width=W*dpr;profileCanvas.height=H*dpr;const ctx=profileCanvas.getContext&&profileCanvas.getContext('2d');if(!ctx||!Number.isFinite(route.min))return;
   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);const pad=4,span=Math.max(1,route.max-route.min);
   const X=i=>route.total>0?route.cum[i]/route.total*W:0,Y=e=>H-pad-(e-route.min)/span*(H-2*pad);
-  const step=Math.max(1,Math.floor(route.pts.length/W));
-  for(let i=step;i<route.pts.length;i+=step){const a=i-step;ctx.fillStyle=elevColor(elevT(route,route.pts[i][2]));ctx.beginPath();ctx.moveTo(X(a),H);ctx.lineTo(X(a),Y(route.pts[a][2]));ctx.lineTo(X(i),Y(route.pts[i][2]));ctx.lineTo(X(i),H);ctx.closePath();ctx.fill()}
+  const step=Math.max(1,Math.floor(route.pts.length/W));const grad=ctx.createLinearGradient(0,0,W,0);let lastG=-1;
+  ctx.beginPath();ctx.moveTo(0,H);
+  for(let i=0;i<route.pts.length;i+=step){const x=X(i);ctx.lineTo(x,Y(route.pts[i][2]));const g=x/W;if(g>lastG&&g<=1){grad.addColorStop(g,elevColor(elevT(route,route.pts[i][2])));lastG=g}}
+  const n=route.pts.length-1;ctx.lineTo(W,Y(route.pts[n][2]));ctx.lineTo(W,H);ctx.closePath();
+  if(lastG<1)grad.addColorStop(1,elevColor(elevT(route,route.pts[n][2])));ctx.fillStyle=grad;ctx.fill()
   if(routeIdx>=0){const x=X(routeIdx);ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}}
 // Nearest route point to the GPS position; off route if farther than ROUTE_OFF_M
 function routeProgress(c){if(!route)return;const me=[c.longitude,c.latitude];let best=-1,bd=Infinity;
