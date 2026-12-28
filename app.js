@@ -193,7 +193,7 @@ function loadSavedRoute(){try{const s=JSON.parse(localStorage.getItem(ROUTE_KEY)
 loadSavedRoute();addRouteButtons();drawProfile();updateRouteFields();
 window.XJ6_route={parseGpx,buildRoute,elevStats,gradientExpr,importGpxText,get route(){return route},get idx(){return routeIdx}}; // exposed for testing
 // ---- Route planner (V0.5.0; V0.5.2: Photon search with suggestions and local bias, parallel requests, profile fallback chain;
-//      V0.5.3: 60 s request limit, live seconds counter, result summary instead of a stale message, curve score in the profile panel) ----
+//      V0.5.3: 60 s request limit; V0.5.4: sequential requests with retry, live seconds counter, result summary instead of a stale message, curve score in the profile panel) ----
 // Destination search (Photon by komoot, OpenStreetMap data) or a tap on the map, then routing with BRouter (brouter.de, free, no key).
 // Modes: 'curvy' = own BRouter profile (minor paved roads, no motorways) + curvature scoring of alternatives (Kurviger-like),
 //        'fast'  = BRouter car-fast, 'eco' = BRouter car-eco (energy saving).
@@ -256,25 +256,30 @@ async function uploadCurvyProfile(){if(curvyProfileId)return curvyProfileId;
   const r=await fetchT(BROUTER+'/profile',{method:'POST',body:CURVY_PROFILE});const txt=await r.text();if(!r.ok)throw new Error('HTTP '+r.status+' '+txt.slice(0,80));
   let j;try{j=JSON.parse(txt)}catch(e){throw new Error(txt.slice(0,80))}if(!j||!j.profileid||j.error)throw new Error(String(j&&j.error||'brak id').slice(0,80));curvyProfileId=j.profileid;return curvyProfileId}
 // One BRouter request -> {pts:[[lon,lat,ele]], length m, time s}
-async function brouter(from,to,profile,alt){const url=BROUTER+'?lonlats='+from[0].toFixed(6)+','+from[1].toFixed(6)+'|'+to[0].toFixed(6)+','+to[1].toFixed(6)+'&profile='+encodeURIComponent(profile)+'&alternativeidx='+(alt||0)+'&format=geojson';
+// V0.5.4: brouter.de stops older requests from the same user when a new one arrives ("killed by thread-priority-watchdog"),
+// so requests now go one after another, with up to 2 retries after a short pause when the server stops one.
+const ROUTER_RETRIES=2,ROUTER_RETRY_MS=1500;
+async function brouter(from,to,profile,alt){for(let a=0;;a++){try{return await brouterOnce(from,to,profile,alt)}
+  catch(e){if(a<ROUTER_RETRIES&&/watchdog|killed/i.test(e.message||'')){await new Promise(r=>setTimeout(r,ROUTER_RETRY_MS));continue}throw e}}}
+async function brouterOnce(from,to,profile,alt){const url=BROUTER+'?lonlats='+from[0].toFixed(6)+','+from[1].toFixed(6)+'|'+to[0].toFixed(6)+','+to[1].toFixed(6)+'&profile='+encodeURIComponent(profile)+'&alternativeidx='+(alt||0)+'&format=geojson';
   const r=await fetchT(url);const txt=await r.text();if(!r.ok)throw new Error(txt.slice(0,120)||('HTTP '+r.status));
   let j;try{j=JSON.parse(txt)}catch(e){throw new Error(txt.slice(0,120))}const f=j.features&&j.features[0];if(!f||!f.geometry||!f.geometry.coordinates)throw new Error('brak trasy');
   const pts=f.geometry.coordinates.map(c=>[c[0],c[1],Number.isFinite(c[2])?c[2]:NaN]);const pr=f.properties||{};
   return{pts,length:Number(pr['track-length'])||NaN,time:Number(pr['total-time'])||NaN,profile,alt}}
 // All alternatives of one profile in parallel; failed alternatives are skipped
-async function alternatives(from,to,prof){const res=await Promise.all(CURVY_ALTS.map(a=>brouter(from,to,prof,a).catch(()=>null)));return res.filter(Boolean)}
+async function alternatives(from,to,prof,say){const out=[];for(const a of CURVY_ALTS){if(say)say('Kręta: wariant '+(a+1)+'/'+CURVY_ALTS.length+'…');try{out.push(await brouter(from,to,prof,a))}catch(e){}}return out}
 async function planRoute(from,to,mode,say){
   if(mode==='fast'){say('Najszybsza: liczę trasę…');return Object.assign(await brouter(from,to,'car-fast',0),{used:'car-fast',note:''})}
   if(mode==='eco'){say('Ekonomiczna: liczę trasę…');return Object.assign(await brouter(from,to,'car-eco',0),{used:'car-eco',note:''})}
   say('Kręta: liczę warianty…');
   // reference route and profile upload at the same time
-  const [ref,up]=await Promise.all([brouter(from,to,'car-fast',0),uploadCurvyProfile().then(id=>({id}),e=>({err:e.message}))]);
+  const ref=await brouter(from,to,'car-fast',0);const up=await uploadCurvyProfile().then(id=>({id}),e=>({err:e.message}));
   const refLen=ref.length||buildRoute('',ref.pts).total;let cands=[],used='',note='';
-  if(up.id){cands=await alternatives(from,to,up.id);
-    if(!cands.length){curvyProfileId=null;try{const id=await uploadCurvyProfile();cands=await alternatives(from,to,id)}catch(e){}} // server may have dropped the old profile
+  if(up.id){cands=await alternatives(from,to,up.id,say);
+    if(!cands.length){curvyProfileId=null;try{const id=await uploadCurvyProfile();cands=await alternatives(from,to,id,say)}catch(e){}} // server may have dropped the old profile
     if(cands.length)used='własny kręty'}
   if(!cands.length){note='profil kręty odrzucony'+(up.err?' ('+up.err+')':'');
-    for(const fb of CURVY_FALLBACKS){say('Kręta: profil zapasowy '+fb+'…');cands=await alternatives(from,to,fb);if(cands.length){used=fb;break}}}
+    for(const fb of CURVY_FALLBACKS){say('Kręta: profil zapasowy '+fb+'…');cands=await alternatives(from,to,fb,say);if(cands.length){used=fb;break}}}
   if(!cands.length)return Object.assign(ref,{used:'car-fast',note:'brak wariantu krętego, pokazano najszybszą'});
   for(const c of cands){c.len=c.length||buildRoute('',c.pts).total;c.curv=curvature(c.pts)}
   const ok=cands.filter(c=>c.len<=refLen*CURVY_MAX_DETOUR);const pool=ok.length?ok:cands;pool.sort((a,b)=>b.curv-a.curv);
