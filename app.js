@@ -2,7 +2,6 @@
 // ---- 3D terrain settings (V0.2) ----
 const DEM_URL='https://tiles.mapterhorn.com/tilejson.json';
 const PITCH_3D=60,ZOOM_FOLLOW=14,EXAGGERATION=1.3;
-const DEM_TILE_3D='https://tiles.mapterhorn.com/{z}/{x}/{y}.webp',DEM_3D_MAXZOOM=12;
 let mode3d=true,follow=true,terrainReady=false,terrainFailed=false;
 try{mode3d=localStorage.getItem('xj6-pwa-3d')!=='0'}catch(e){}
 // Button shows the mode you switch TO
@@ -14,15 +13,24 @@ function firstLabelLayer(){const layers=map.getStyle().layers||[];const l=layers
 function radarBeforeLayer(){const layers=map.getStyle().layers||[];
   const l=layers.find(x=>['transportation','building','aeroway'].includes(x['source-layer'])||x.type==='fill-extrusion'||x.type==='symbol');
   return l?l.id:firstLabelLayer()}
-// Road number shields: one per road section, in the middle, instead of repeating along the road (V0.3.5)
-function tidyShields(){try{for(const l of (map.getStyle().layers||[])){
-  if(l.type!=='symbol'||l['source-layer']!=='transportation_name')continue;
-  if(/shield/i.test(l.id)||(l.layout&&l.layout['icon-image']))map.setLayoutProperty(l.id,'symbol-placement','line-center')}}catch(e){}}
+// Map style tidy-up for 3D (V0.3.7)
+// - road names and road numbers: one per road section, in its middle, instead of repeating along the road
+// - road names and numbers stand upright facing the camera, so in 3D they do not sink behind the road
+// - 3D buildings fully opaque with fixed height: semi-transparent extrusions and height growing with zoom flicker on 3D terrain
+function tidyStyle(){const layers=map.getStyle().layers||[];
+  for(const l of layers){try{
+    if(l.type==='symbol'&&l['source-layer']==='transportation_name'){
+      map.setLayoutProperty(l.id,'symbol-placement','line-center');
+      if(l.layout&&l.layout['text-field']!==undefined)map.setLayoutProperty(l.id,'text-pitch-alignment','viewport');
+      if(l.layout&&l.layout['icon-image']!==undefined)map.setLayoutProperty(l.id,'icon-pitch-alignment','viewport')}
+    if(l.type==='fill-extrusion'){
+      map.setPaintProperty(l.id,'fill-extrusion-opacity',1);
+      map.setPaintProperty(l.id,'fill-extrusion-height',['coalesce',['get','render_height'],0]);
+      map.setPaintProperty(l.id,'fill-extrusion-base',['coalesce',['get','render_min_height'],0])}
+  }catch(e){}}}
 // Adds DEM sources, hillshade layer and terrain once the style is loaded
 function addTerrain(){if(!map||terrainReady)return;try{
-  // V0.3.6: 3D surface uses one fixed detail level (z12) instead of switching levels while moving.
-  // Switching levels changed the ground height under buildings and names, so they jumped up and down.
-  map.addSource('xj6-dem',{type:'raster-dem',tiles:[DEM_TILE_3D],encoding:'terrarium',tileSize:512,minzoom:0,maxzoom:DEM_3D_MAXZOOM});
+  map.addSource('xj6-dem',{type:'raster-dem',url:DEM_URL});
   map.addSource('xj6-hill',{type:'raster-dem',url:DEM_URL});
   // Put hillshade below roads and labels so the map stays readable
   const layers=map.getStyle().layers||[];const firstLine=layers.find(l=>l.type==='line'||l.type==='symbol');
@@ -131,7 +139,7 @@ if(navigator.geolocation)navigator.geolocation.watchPosition(setFix,e=>status('G
 function loadMap(){const script=document.createElement('script');script.src='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.js';script.onload=()=>{const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.css';document.head.append(css);try{
   map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{customAttribution:'Teren © Mapterhorn'}});
   ensureMarker();
-  map.on('load',()=>{$('fallback').style.display='none';tidyShields();addTerrain();startRadar()});
+  map.on('load',()=>{$('fallback').style.display='none';tidyStyle();addTerrain();startRadar()});
   map.on('error',e=>{
     if(e&&(e.sourceId==='xj6-dem'||e.sourceId==='xj6-hill')){if(!terrainFailed){terrainFailed=true;try{map.setTerrain(null)}catch(_){}status('Teren 3D chwilowo niedostępny – mapa działa w 2D')}return}
     if(e&&e.sourceId==='xj6-radar')return; // a missing radar tile must not hide the map
