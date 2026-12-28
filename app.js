@@ -67,14 +67,48 @@ function setFix(p){last=p.coords;const a=p.coords.altitude,aAcc=p.coords.altitud
   const bearing=hasHeading?p.coords.heading:map.getBearing();
   map.easeTo({center:point,bearing:bearing,zoom:Math.max(map.getZoom(),mode3d?ZOOM_FOLLOW:12),pitch:mode3d?PITCH_3D:0,duration:750})}
 
-// ---- Precipitation radar (V0.3) ----
-// RainViewer public API: free for personal use, no key, max zoom 7, refreshed every 10 min on their side
-const RADAR_API='https://api.rainviewer.com/public/weather-maps.json',RADAR_REFRESH_MS=60000,RADAR_OPACITY=0.6;
+// ---- Precipitation radar (V0.3.1: recolored to the app legend) ----
+// RainViewer public API: free for personal use, no key, max zoom 7, new frame every 10 min on their side
+const RADAR_API='https://api.rainviewer.com/public/weather-maps.json',RADAR_REFRESH_MS=60000,RADAR_OPACITY=0.75;
 let radarOn=true,radarPath=null,radarTimer=null;
 try{radarOn=localStorage.getItem('xj6-pwa-radar')!=='0'}catch(e){}
 function updateRadarButton(){$('btnRadar').classList.toggle('off',!radarOn)}
 updateRadarButton();
-function radarTileUrl(host,path){return host+path+'/256/{z}/{x}/{y}/2/1_1.png'} // color 2 = Universal Blue, smooth on, snow on
+
+// Universal Blue color table (rainviewer.com/api/color-schemes.html), dBZ -10..95, RGB only
+const UB_RAIN='636159 66635a 69665c 6c685d 6f6b5f 726e61 757062 787364 7c7565 7f7867 827b69 857d6a 88806c 8b826d 8e856f 928871 9e9375 aa9e79 b6a97e c2b482 cec087 d2c48b d6c88f dacc93 ded097 88ddee 6cd1eb 51c5e8 36bae5 1baee2 00a3e0 009ad5 0091ca 0088bf 007fb4 0077aa 0070a3 00699c 006295 005b8e 005588 005180 004e78 004a70 004768 ffee00 ffe000 ffd200 ffc500 ffb700 ffaa00 ff9f00 ff9500 ff8b00 ff8100 ff4400 f23600 e62800 d91b00 cd0d00 c10000 a80000 8f0000 760000 5d0000 ffaaff ff9fff ff95ff ff8bff ff81ff ff77ff ff6cff ff62ff ff58ff ff4eff ffffff ffffff ffffff ffffff ffffff ffffff ffffff ffffff ffffff ffffff 00ff00'.split(' ');
+const UB_SNOW='cfffff ceffff cdffff ccffff cbffff cbffff caffff c9ffff c8ffff c7ffff c7ffff c6ffff c5ffff c4ffff c3ffff c3ffff c2ffff c1ffff c0ffff bfffff bfffff b8f8ff b2f2ff abebff a5e5ff 9fdfff 98d8ff 92d2ff 8bcbff 85c5ff 7fbfff 78b8ff 72b2ff 6babff 65a5ff 5f9fff 5b9bff 5898ff 5595ff 5292ff 4f8fff 4b8bff 4888ff 4585ff 4282ff 3f7fff 3b7bff 3878ff 3575ff 3272ff 2f6fff 2b6bff 2868ff 2565ff 2262ff 1f5fff 1b5bff 1858ff 1555ff 1252ff 0f4fff 0c4bff 0948ff 0645ff 0242ff 003fff 003bff 0038ff 0035ff 0032ff 002fff 002bff 0028ff 0025ff 0022ff 001fff 001bff 0018ff 0015ff 0012ff 000fff 000cff 0009ff 0006ff 0002ff 0000ff'.split(' ');
+const UB_REF=[];
+UB_RAIN.forEach((h,i)=>UB_REF.push({r:parseInt(h.slice(0,2),16),g:parseInt(h.slice(2,4),16),b:parseInt(h.slice(4,6),16),dbz:-10+i,snow:false}));
+UB_SNOW.forEach((h,i)=>UB_REF.push({r:parseInt(h.slice(0,2),16),g:parseInt(h.slice(2,4),16),b:parseInt(h.slice(4,6),16),dbz:-10+i,snow:true}));
+// App legend classes: 0 drizzle, 1 light, 2 heavy, 3 intense, 4 snow, 5 heavy snow
+const LEGEND_RGB=[[0x24,0x8a,0xff],[0x32,0xbf,0x5c],[0xff,0xd8,0x3d],[0xe8,0x41,0x41],[0x9b,0x4d,0xe2],[0xff,0xff,0xff]];
+const MIN_DBZ=5; // below this: noise / no real precipitation
+function dbzToClass(dbz,snow){if(dbz<MIN_DBZ)return -1;if(snow)return dbz<25?4:5;if(dbz<20)return 0;if(dbz<35)return 1;if(dbz<45)return 2;return 3}
+const classCache=new Map();
+// Nearest reference color decides dBZ and rain/snow; result cached per RGB
+function classifyRGB(r,g,b){const key=(r<<16)|(g<<8)|b;let c=classCache.get(key);if(c!==undefined)return c;
+  let best=null,bd=Infinity;for(const ref of UB_REF){const d=(ref.r-r)**2+(ref.g-g)**2+(ref.b-b)**2;if(d<bd){bd=d;best=ref}}
+  c=bd>2500?-1:dbzToClass(best.dbz,best.snow);classCache.set(key,c);return c}
+// Recolors RGBA pixel data in place
+function recolorPixels(px){for(let i=0;i<px.length;i+=4){if(px[i+3]<8){px[i+3]=0;continue}
+  const c=classifyRGB(px[i],px[i+1],px[i+2]);if(c<0){px[i+3]=0;continue}
+  const rgb=LEGEND_RGB[c];px[i]=rgb[0];px[i+1]=rgb[1];px[i+2]=rgb[2];px[i+3]=230}}
+window.XJ6_recolorPixels=recolorPixels; // exposed for testing
+
+// Custom tile protocol: downloads the RainViewer tile and returns a recolored PNG
+let protocolReady=false;
+function registerRadarProtocol(){if(protocolReady||typeof maplibregl==='undefined'||!maplibregl.addProtocol)return;
+  maplibregl.addProtocol('xj6radar',async(params,abort)=>{
+    const resp=await fetch(params.url.replace('xj6radar://','https://'),{signal:abort&&abort.signal});
+    if(!resp.ok)throw new Error('radar tile '+resp.status);
+    const bmp=await createImageBitmap(await resp.blob());const c=document.createElement('canvas');c.width=bmp.width;c.height=bmp.height;
+    const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(bmp,0,0);
+    const img=ctx.getImageData(0,0,c.width,c.height);recolorPixels(img.data);ctx.putImageData(img,0,0);
+    const blob=await new Promise(res=>c.toBlob(res,'image/png'));return{data:await blob.arrayBuffer()}});
+  protocolReady=true}
+// smooth=0 keeps exact table colors so classification stays reliable; snow=1 separates snow
+function radarTileUrl(host,path){const base=protocolReady?host.replace('https://','xj6radar://'):host;return base+path+'/256/{z}/{x}/{y}/2/0_1.png'}
 function fmtTime(unix){const d=new Date(unix*1000);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
 async function refreshRadar(){if(!map||!radarOn)return;try{
   const r=await fetch(RADAR_API,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);
@@ -85,9 +119,9 @@ async function refreshRadar(){if(!map||!radarOn)return;try{
   if(src&&src.setTiles){src.setTiles([url])}else{
     if(map.getLayer('xj6-radar'))map.removeLayer('xj6-radar');if(src)map.removeSource('xj6-radar');
     map.addSource('xj6-radar',{type:'raster',tiles:[url],tileSize:256,maxzoom:7,attribution:'Radar © <a href="https://www.rainviewer.com/" target="_blank">RainViewer</a>'});
-    map.addLayer({id:'xj6-radar',type:'raster',source:'xj6-radar',paint:{'raster-opacity':RADAR_OPACITY,'raster-fade-duration':300}},firstLabelLayer())}
+    map.addLayer({id:'xj6-radar',type:'raster',source:'xj6-radar',paint:{'raster-opacity':RADAR_OPACITY,'raster-fade-duration':300,'raster-resampling':'nearest'}},firstLabelLayer())}
 }catch(e){$('radarTime').textContent='Radar: niedostępny'}}
-function startRadar(){clearInterval(radarTimer);if(!radarOn)return;refreshRadar();radarTimer=setInterval(()=>{if(!document.hidden)refreshRadar()},RADAR_REFRESH_MS)}
+function startRadar(){registerRadarProtocol();clearInterval(radarTimer);if(!radarOn)return;refreshRadar();radarTimer=setInterval(()=>{if(!document.hidden)refreshRadar()},RADAR_REFRESH_MS)}
 function setRadar(v){radarOn=v;try{localStorage.setItem('xj6-pwa-radar',v?'1':'0')}catch(e){}updateRadarButton();
   if(map&&map.getLayer('xj6-radar'))map.setLayoutProperty('xj6-radar','visibility',v?'visible':'none');
   if(v){startRadar()}else{clearInterval(radarTimer);$('radarTime').textContent='Radar: wyłączony'}}
