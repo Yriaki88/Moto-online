@@ -7,6 +7,8 @@ try{mode3d=localStorage.getItem('xj6-pwa-3d')!=='0'}catch(e){}
 // Button shows the mode you switch TO
 function updateModeButton(){$('btn3d').textContent=mode3d?'2D':'3D'}
 updateModeButton();
+// First symbol layer = where labels start; overlays go below it
+function firstLabelLayer(){const layers=map.getStyle().layers||[];const l=layers.find(x=>x.type==='symbol');return l?l.id:undefined}
 // Adds DEM sources, hillshade layer and terrain once the style is loaded
 function addTerrain(){if(!map||terrainReady)return;try{
   map.addSource('xj6-dem',{type:'raster-dem',url:DEM_URL});
@@ -19,7 +21,6 @@ function addTerrain(){if(!map||terrainReady)return;try{
 // Switches between 3D (terrain + pitch) and flat 2D view
 function applyMode(animate){if(!map)return;
   if(terrainReady&&!terrainFailed)map.setTerrain(mode3d?{source:'xj6-dem',exaggeration:EXAGGERATION}:null);
-  syncRadarTerrain();
   map.easeTo({pitch:mode3d?PITCH_3D:0,duration:animate?600:0});
 }
 $('btn3d').addEventListener('click',()=>{mode3d=!mode3d;try{localStorage.setItem('xj6-pwa-3d',mode3d?'1':'0')}catch(e){}updateModeButton();applyMode(true)});
@@ -56,9 +57,9 @@ function setFix(p){last=p.coords;const a=p.coords.altitude,aAcc=p.coords.altitud
   // Keep the last bearing when stationary instead of snapping back to north
   const bearing=hasHeading?p.coords.heading:map.getBearing();
   map.easeTo({center:point,bearing:bearing,zoom:Math.max(map.getZoom(),mode3d?ZOOM_FOLLOW:12),pitch:mode3d?PITCH_3D:0,duration:750})}
-// ---- Precipitation radar (V0.3.1 legend colors + V0.3.3 clear zone in the map center) ----
+// ---- Precipitation radar (V0.3.1 legend colors, V0.3.4: 50% more transparent) ----
 // RainViewer public API: free for personal use, no key, max zoom 7, new frame every 10 min on their side
-const RADAR_API='https://api.rainviewer.com/public/weather-maps.json',RADAR_REFRESH_MS=60000,RADAR_OPACITY=0.75;
+const RADAR_API='https://api.rainviewer.com/public/weather-maps.json',RADAR_REFRESH_MS=60000,RADAR_OPACITY=0.375; // V0.3.1 used 0.75
 let radarOn=true,radarPath=null,radarTimer=null;
 try{radarOn=localStorage.getItem('xj6-pwa-radar')!=='0'}catch(e){}
 function updateRadarButton(){$('btnRadar').classList.toggle('off',!radarOn)}
@@ -97,59 +98,32 @@ function registerRadarProtocol(){if(protocolReady||typeof maplibregl==='undefine
 // smooth=0 keeps exact table colors so classification stays reliable; snow=1 separates snow
 function radarTileUrl(host,path){const base=protocolReady?host.replace('https://','xj6radar://'):host;return base+path+'/256/{z}/{x}/{y}/2/0_1.png'}
 function fmtTime(unix){const d=new Date(unix*1000);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
-// ---- Clear zone (V0.3.3) ----
-// The radar is drawn in a second, transparent map stacked over the base map and synced to its camera.
-// A soft CSS radial mask removes the radar around the screen center (the bike position while following),
-// so roads and buildings there keep their own colors; the rest of the screen shows radar as before.
-const CLEAR_RX='24%',CLEAR_RY='34%'; // ellipse radii as part of screen width / height
-const CLEAR_INNER=55;                 // % of the radius that is fully clear, then a soft fade to full radar
-let radarMap=null,radarEl=null,radarMapReady=false;
-function clearMask(){return 'radial-gradient(ellipse '+CLEAR_RX+' '+CLEAR_RY+' at 50% 50%, transparent '+CLEAR_INNER+'%, #000 100%)'}
-function syncRadarCamera(){if(!radarMap||!map)return;radarMap.jumpTo({center:map.getCenter(),zoom:map.getZoom(),bearing:map.getBearing(),pitch:map.getPitch()})}
-// Same 3D terrain as the base map, so the radar lies on the same surface
-function syncRadarTerrain(){if(!radarMapReady||!map)return;try{
-  const t=(!terrainFailed&&map.getTerrain)?map.getTerrain():null;
-  if(t&&!radarMap.getSource('xj6-dem'))radarMap.addSource('xj6-dem',{type:'raster-dem',url:DEM_URL});
-  radarMap.setTerrain(t?{source:'xj6-dem',exaggeration:EXAGGERATION}:null);
-}catch(e){}}
-function createRadarMap(){if(radarMap||!map)return;
-  radarEl=document.createElement('div');radarEl.className='xj6-radar-overlay';
-  const s=radarEl.style;s.position='absolute';s.left='0';s.top='0';s.width='100%';s.height='100%';s.pointerEvents='none';
-  s.webkitMaskImage=clearMask();s.maskImage=clearMask();s.display=radarOn?'block':'none';
-  // Inserted right after the map canvas: above the map, below the GPS marker and controls
-  map.getCanvas().after(radarEl);
-  radarMap=new maplibregl.Map({container:radarEl,style:{version:8,sources:{},layers:[]},interactive:false,attributionControl:false,maxPitch:75,
-    center:map.getCenter(),zoom:map.getZoom(),bearing:map.getBearing(),pitch:map.getPitch()});
-  radarMap.on('error',()=>{}); // a missing radar tile must not hide the map
-  radarMap.on('load',()=>{radarMapReady=true;syncRadarTerrain();syncRadarCamera();startRadar()});
-  map.on('move',syncRadarCamera);
-  map.on('resize',()=>{radarMap.resize();syncRadarCamera()})}
-async function refreshRadar(){if(!radarMapReady||!radarOn)return;try{
+async function refreshRadar(){if(!map||!radarOn)return;try{
   const r=await fetch(RADAR_API,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);
   const data=await r.json();const frames=(data.radar&&data.radar.past)||[];if(!frames.length)throw new Error('brak klatek');
   const f=frames[frames.length-1];$('radarTime').textContent='Radar: '+fmtTime(f.time);
   if(f.path===radarPath)return;radarPath=f.path;const url=radarTileUrl(data.host,f.path);
-  const src=radarMap.getSource('xj6-radar');
+  const src=map.getSource('xj6-radar');
   if(src&&src.setTiles){src.setTiles([url])}else{
-    if(radarMap.getLayer('xj6-radar'))radarMap.removeLayer('xj6-radar');if(src)radarMap.removeSource('xj6-radar');
-    radarMap.addSource('xj6-radar',{type:'raster',tiles:[url],tileSize:256,maxzoom:7});
-    radarMap.addLayer({id:'xj6-radar',type:'raster',source:'xj6-radar',paint:{'raster-opacity':RADAR_OPACITY,'raster-fade-duration':300,'raster-resampling':'nearest'}})}
+    if(map.getLayer('xj6-radar'))map.removeLayer('xj6-radar');if(src)map.removeSource('xj6-radar');
+    map.addSource('xj6-radar',{type:'raster',tiles:[url],tileSize:256,maxzoom:7,attribution:'Radar © <a href="https://www.rainviewer.com/" target="_blank">RainViewer</a>'});
+    map.addLayer({id:'xj6-radar',type:'raster',source:'xj6-radar',paint:{'raster-opacity':RADAR_OPACITY,'raster-fade-duration':300,'raster-resampling':'nearest'}},firstLabelLayer())}
 }catch(e){$('radarTime').textContent='Radar: niedostępny'}}
 function startRadar(){registerRadarProtocol();clearInterval(radarTimer);if(!radarOn)return;refreshRadar();radarTimer=setInterval(()=>{if(!document.hidden)refreshRadar()},RADAR_REFRESH_MS)}
 function setRadar(v){radarOn=v;try{localStorage.setItem('xj6-pwa-radar',v?'1':'0')}catch(e){}updateRadarButton();
-  if(radarEl){radarEl.style.display=v?'block':'none';if(v&&radarMap){radarMap.resize();syncRadarCamera()}}
+  if(map&&map.getLayer('xj6-radar'))map.setLayoutProperty('xj6-radar','visibility',v?'visible':'none');
   if(v){startRadar()}else{clearInterval(radarTimer);$('radarTime').textContent='Radar: wyłączony'}}
 $('btnRadar').addEventListener('click',()=>setRadar(!radarOn));
 document.addEventListener&&document.addEventListener('visibilitychange',()=>{if(!document.hidden&&radarOn)refreshRadar()});
 if(!radarOn)$('radarTime').textContent='Radar: wyłączony';
 if(navigator.geolocation)navigator.geolocation.watchPosition(setFix,e=>status('GPS: '+e.message),{enableHighAccuracy:true,maximumAge:3000,timeout:15000});else status('GPS niedostępny');
 function loadMap(){const script=document.createElement('script');script.src='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.js';script.onload=()=>{const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.css';document.head.append(css);try{
-  registerRadarProtocol();
-  map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{customAttribution:'Teren © Mapterhorn | Radar © <a href="https://www.rainviewer.com/" target="_blank">RainViewer</a>'}});
+  map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{customAttribution:'Teren © Mapterhorn'}});
   ensureMarker();
-  map.on('load',()=>{$('fallback').style.display='none';addTerrain();createRadarMap()});
+  map.on('load',()=>{$('fallback').style.display='none';addTerrain();startRadar()});
   map.on('error',e=>{
-    if(e&&(e.sourceId==='xj6-dem'||e.sourceId==='xj6-hill')){if(!terrainFailed){terrainFailed=true;try{map.setTerrain(null)}catch(_){}syncRadarTerrain();status('Teren 3D chwilowo niedostępny – mapa działa w 2D')}return}
+    if(e&&(e.sourceId==='xj6-dem'||e.sourceId==='xj6-hill')){if(!terrainFailed){terrainFailed=true;try{map.setTerrain(null)}catch(_){}status('Teren 3D chwilowo niedostępny – mapa działa w 2D')}return}
+    if(e&&e.sourceId==='xj6-radar')return; // a missing radar tile must not hide the map
     if(!map.loaded())$('fallback').style.display='grid'});
   map.on('dragstart',()=>{if(follow)setFollow(false)});
   map.addControl(new maplibregl.NavigationControl({showCompass:false}),'bottom-left')
