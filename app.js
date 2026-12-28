@@ -69,7 +69,7 @@ function setFix(p){last=p.coords;const a=p.coords.altitude,aAcc=p.coords.altitud
 
 // ---- Precipitation radar (V0.3.1: recolored to the app legend) ----
 // RainViewer public API: free for personal use, no key, max zoom 7, new frame every 10 min on their side
-const RADAR_API='https://api.rainviewer.com/public/weather-maps.json',RADAR_REFRESH_MS=60000,RADAR_OPACITY=0.75;
+const RADAR_API='https://api.rainviewer.com/public/weather-maps.json',RADAR_REFRESH_MS=60000,RADAR_OPACITY=0.95;
 let radarOn=true,radarPath=null,radarTimer=null;
 try{radarOn=localStorage.getItem('xj6-pwa-radar')!=='0'}catch(e){}
 function updateRadarButton(){$('btnRadar').classList.toggle('off',!radarOn)}
@@ -82,7 +82,7 @@ const UB_REF=[];
 UB_RAIN.forEach((h,i)=>UB_REF.push({r:parseInt(h.slice(0,2),16),g:parseInt(h.slice(2,4),16),b:parseInt(h.slice(4,6),16),dbz:-10+i,snow:false}));
 UB_SNOW.forEach((h,i)=>UB_REF.push({r:parseInt(h.slice(0,2),16),g:parseInt(h.slice(2,4),16),b:parseInt(h.slice(4,6),16),dbz:-10+i,snow:true}));
 // App legend classes: 0 drizzle, 1 light, 2 heavy, 3 intense, 4 snow, 5 heavy snow
-const LEGEND_RGB=[[0x24,0x8a,0xff],[0x32,0xbf,0x5c],[0xff,0xd8,0x3d],[0xe8,0x41,0x41],[0x9b,0x4d,0xe2],[0xff,0xff,0xff]];
+const LEGEND_HEX=['#248aff','#32bf5c','#ffd83d','#e84141','#9b4de2','#ffffff'];
 const MIN_DBZ=5; // below this: noise / no real precipitation
 function dbzToClass(dbz,snow){if(dbz<MIN_DBZ)return -1;if(snow)return dbz<25?4:5;if(dbz<20)return 0;if(dbz<35)return 1;if(dbz<45)return 2;return 3}
 const classCache=new Map();
@@ -90,21 +90,50 @@ const classCache=new Map();
 function classifyRGB(r,g,b){const key=(r<<16)|(g<<8)|b;let c=classCache.get(key);if(c!==undefined)return c;
   let best=null,bd=Infinity;for(const ref of UB_REF){const d=(ref.r-r)**2+(ref.g-g)**2+(ref.b-b)**2;if(d<bd){bd=d;best=ref}}
   c=bd>2500?-1:dbzToClass(best.dbz,best.snow);classCache.set(key,c);return c}
-// Recolors RGBA pixel data in place
-function recolorPixels(px){for(let i=0;i<px.length;i+=4){if(px[i+3]<8){px[i+3]=0;continue}
-  const c=classifyRGB(px[i],px[i+1],px[i+2]);if(c<0){px[i+3]=0;continue}
-  const rgb=LEGEND_RGB[c];px[i]=rgb[0];px[i+1]=rgb[1];px[i+2]=rgb[2];px[i+3]=230}}
-window.XJ6_recolorPixels=recolorPixels; // exposed for testing
+// Strength order used to pick the strongest precipitation inside a cell
+const CLASS_RANK=[1,2,3,4,1.5,3.5];
+function classAt(px,w,x,y){x=Math.max(0,Math.min(w-1,x|0));y=Math.max(0,Math.min(w-1,y|0));const i=(y*w+x)*4;if(px[i+3]<8)return -1;return classifyRGB(px[i],px[i+1],px[i+2])}
 
-// Custom tile protocol: downloads the RainViewer tile and returns a recolored PNG
+// ---- Symbol rendering: drops for rain, snowflakes for snow (V0.3.2) ----
+const CELL=32,TILE=256; // one symbol per 32 px cell -> constant density on screen
+// Returns [{x,y,c}] symbol positions for an output tile cut out of a parent tile
+function buildSymbols(px,pw,scale,subX,subY){const out=[];
+  for(let row=0;row<TILE/CELL;row++){for(let col=0;col<TILE/CELL;col++){
+    const ox=col*CELL+(row%2?CELL/2:0)+CELL/4, oy=row*CELL+CELL/2; // staggered rows look more natural
+    if(ox>=TILE)continue;
+    let best=-1;
+    for(const [dx,dy] of [[0,0],[-8,-8],[8,-8],[-8,8],[8,8]]){ // sample 5 points, keep the strongest
+      const c=classAt(px,pw,(subX*TILE+ox+dx)/scale,(subY*TILE+oy+dy)/scale);
+      if(c>=0&&(best<0||CLASS_RANK[c]>CLASS_RANK[best]))best=c}
+    if(best>=0)out.push({x:ox,y:oy,c:best})}}
+  return out}
+function drawDrop(ctx,x,y,s,color){ctx.beginPath();ctx.moveTo(x,y-s);ctx.bezierCurveTo(x+s*0.15,y-s*0.55,x+s*0.7,y-s*0.05,x+s*0.7,y+s*0.3);
+  ctx.arc(x,y+s*0.3,s*0.7,0,Math.PI,false);ctx.bezierCurveTo(x-s*0.7,y-s*0.05,x-s*0.15,y-s*0.55,x,y-s);ctx.closePath();
+  ctx.fillStyle=color;ctx.fill();ctx.lineWidth=1.5;ctx.strokeStyle='rgba(10,20,30,0.75)';ctx.stroke()}
+function drawFlake(ctx,x,y,s,color){const arms=()=>{ctx.beginPath();for(let k=0;k<3;k++){const a=k*Math.PI/3;ctx.moveTo(x-Math.cos(a)*s,y-Math.sin(a)*s);ctx.lineTo(x+Math.cos(a)*s,y+Math.sin(a)*s)}ctx.stroke()};
+  ctx.lineCap='round';ctx.strokeStyle='rgba(10,20,30,0.8)';ctx.lineWidth=4.5;arms();ctx.strokeStyle=color;ctx.lineWidth=2.2;arms()}
+const SYMBOL_SIZE=[6,7.5,9,10.5,7.5,9.5]; // stronger precipitation -> slightly bigger symbol
+function drawSymbols(ctx,symbols){for(const s of symbols){const size=SYMBOL_SIZE[s.c],col=LEGEND_HEX[s.c];if(s.c>=4)drawFlake(ctx,s.x,s.y,size,col);else drawDrop(ctx,s.x,s.y,size,col)}}
+window.XJ6_buildSymbols=buildSymbols;window.XJ6_classifyRGB=classifyRGB; // exposed for testing
+
+// Custom tile protocol: cuts the matching piece of the RainViewer tile (max z7) and draws symbols at a fixed screen size
+const RADAR_NATIVE_Z=7,parentCache=new Map();
+async function loadParent(url,signal){if(parentCache.has(url))return parentCache.get(url);
+  const p=(async()=>{const resp=await fetch(url,{signal});if(!resp.ok)throw new Error('radar tile '+resp.status);
+    const bmp=await createImageBitmap(await resp.blob());const c=document.createElement('canvas');c.width=bmp.width;c.height=bmp.height;
+    const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(bmp,0,0);return{px:ctx.getImageData(0,0,c.width,c.height).data,w:c.width}})();
+  parentCache.set(url,p);if(parentCache.size>40)parentCache.delete(parentCache.keys().next().value);
+  p.catch(()=>parentCache.delete(url));return p}
 let protocolReady=false;
 function registerRadarProtocol(){if(protocolReady||typeof maplibregl==='undefined'||!maplibregl.addProtocol)return;
   maplibregl.addProtocol('xj6radar',async(params,abort)=>{
-    const resp=await fetch(params.url.replace('xj6radar://','https://'),{signal:abort&&abort.signal});
-    if(!resp.ok)throw new Error('radar tile '+resp.status);
-    const bmp=await createImageBitmap(await resp.blob());const c=document.createElement('canvas');c.width=bmp.width;c.height=bmp.height;
-    const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(bmp,0,0);
-    const img=ctx.getImageData(0,0,c.width,c.height);recolorPixels(img.data);ctx.putImageData(img,0,0);
+    const m=params.url.match(/^xj6radar:\/\/(.+?\/256)\/(\d+)\/(\d+)\/(\d+)\/(.+)$/);if(!m)throw new Error('bad radar url');
+    const z=+m[2],x=+m[3],y=+m[4],pz=Math.min(z,RADAR_NATIVE_Z),scale=2**(z-pz);
+    const parentUrl='https://'+m[1]+'/'+pz+'/'+Math.floor(x/scale)+'/'+Math.floor(y/scale)+'/'+m[5];
+    const parent=await loadParent(parentUrl,undefined);
+    const symbols=buildSymbols(parent.px,parent.w,scale,x%scale,y%scale);
+    const c=document.createElement('canvas');c.width=TILE;c.height=TILE;
+    if(symbols.length)drawSymbols(c.getContext('2d'),symbols);
     const blob=await new Promise(res=>c.toBlob(res,'image/png'));return{data:await blob.arrayBuffer()}});
   protocolReady=true}
 // smooth=0 keeps exact table colors so classification stays reliable; snow=1 separates snow
@@ -118,8 +147,8 @@ async function refreshRadar(){if(!map||!radarOn)return;try{
   const src=map.getSource('xj6-radar');
   if(src&&src.setTiles){src.setTiles([url])}else{
     if(map.getLayer('xj6-radar'))map.removeLayer('xj6-radar');if(src)map.removeSource('xj6-radar');
-    map.addSource('xj6-radar',{type:'raster',tiles:[url],tileSize:256,maxzoom:7,attribution:'Radar © <a href="https://www.rainviewer.com/" target="_blank">RainViewer</a>'});
-    map.addLayer({id:'xj6-radar',type:'raster',source:'xj6-radar',paint:{'raster-opacity':RADAR_OPACITY,'raster-fade-duration':300,'raster-resampling':'nearest'}},firstLabelLayer())}
+    map.addSource('xj6-radar',{type:'raster',tiles:[url],tileSize:256,maxzoom:protocolReady?15:7,attribution:'Radar © <a href="https://www.rainviewer.com/" target="_blank">RainViewer</a>'});
+    map.addLayer({id:'xj6-radar',type:'raster',source:'xj6-radar',paint:{'raster-opacity':RADAR_OPACITY,'raster-fade-duration':300}},firstLabelLayer())}
 }catch(e){$('radarTime').textContent='Radar: niedostępny'}}
 function startRadar(){registerRadarProtocol();clearInterval(radarTimer);if(!radarOn)return;refreshRadar();radarTimer=setInterval(()=>{if(!document.hidden)refreshRadar()},RADAR_REFRESH_MS)}
 function setRadar(v){radarOn=v;try{localStorage.setItem('xj6-pwa-radar',v?'1':'0')}catch(e){}updateRadarButton();
