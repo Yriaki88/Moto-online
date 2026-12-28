@@ -143,7 +143,9 @@ function fmtKm(m){return m>=10000?Math.round(m/1000)+' km':(m/1000).toFixed(1).r
 function fmtDur(s){const h=Math.floor(s/3600),m=Math.round((s%3600)/60);return h?h+' h '+String(m).padStart(2,'0')+' min':m+' min'}
 function updateRouteFields(){ensurePanels();if(!route){if(distEl)distEl.textContent='—';if(timeEl)timeEl.textContent='—';return}
   const left=routeIdx>=0?route.total-route.cum[routeIdx]:route.total;
-  if(distEl)distEl.textContent=fmtKm(left);if(timeEl)timeEl.textContent=fmtDur(left/(ROUTE_AVG_KMH/3.6))}
+  if(distEl)distEl.textContent=fmtKm(left);
+  // V0.5.0: router time (BRouter) scaled to the remaining part; GPX routes keep the 60 km/h assumption
+  if(timeEl)timeEl.textContent=fmtDur(route.duration&&route.total>0?route.duration*left/route.total:left/(ROUTE_AVG_KMH/3.6))}
 // Elevation profile drawn into the existing placeholder (full route; white line = current position)
 function drawProfile(){ensurePanels();if(!profileHost)return;
   if(!route){if(profileCanvas){profileCanvas.remove();profileCanvas=null}if(profileInfo){profileInfo.remove();profileInfo=null}for(const k of ['background','borderRadius','padding','color'])profileHost.style[k]='';profileHost.textContent=profileOrig;return}
@@ -165,7 +167,7 @@ function drawProfile(){ensurePanels();if(!profileHost)return;
 function routeProgress(c){if(!route)return;const me=[c.longitude,c.latitude];let best=-1,bd=Infinity;
   for(let i=0;i<route.pts.length;i++){const d=hav(me,route.pts[i]);if(d<bd){bd=d;best=i}}
   const idx=bd<=ROUTE_OFF_M?best:-1;if(idx!==routeIdx){routeIdx=idx;drawProfile()}updateRouteFields()}
-function saveRoute(){try{localStorage.setItem(ROUTE_KEY,JSON.stringify({name:route.name,pts:route.pts.map(p=>[+p[0].toFixed(6),+p[1].toFixed(6),Number.isFinite(p[2])?Math.round(p[2]*10)/10:null])}))}catch(e){status('Trasa wczytana, ale za duża do zapamiętania po zamknięciu aplikacji')}}
+function saveRoute(){try{localStorage.setItem(ROUTE_KEY,JSON.stringify({name:route.name,duration:route.duration||null,pts:route.pts.map(p=>[+p[0].toFixed(6),+p[1].toFixed(6),Number.isFinite(p[2])?Math.round(p[2]*10)/10:null])}))}catch(e){status('Trasa wczytana, ale za duża do zapamiętania po zamknięciu aplikacji')}}
 function setRoute(r,fit){route=r;routeIdx=-1;elevStats(route);drawRouteOnMap(fit);drawProfile();updateRouteFields();if(last)routeProgress(last);updateRouteButtons()}
 function clearRoute(){route=null;routeIdx=-1;try{localStorage.removeItem(ROUTE_KEY)}catch(e){}removeRouteFromMap();drawProfile();updateRouteFields();updateRouteButtons()}
 async function importGpxText(text){const g=parseGpx(text);if(g.pts.length<2){alert('W pliku nie ma trasy (brak punktów trkpt / rtept / wpt).');return false}
@@ -184,9 +186,130 @@ function addRouteButtons(){const ref=$('btnRadar');if(!ref||btnGpx)return;
   ref.after(btnGpx,btnClear,fileInput);updateRouteButtons()}
 function updateRouteButtons(){if(btnClear)btnClear.hidden=!route}
 function loadSavedRoute(){try{const s=JSON.parse(localStorage.getItem(ROUTE_KEY)||'null');if(!s||!Array.isArray(s.pts)||s.pts.length<2)return;
-  const r=buildRoute(s.name||'',s.pts.map(p=>[p[0],p[1],p[2]==null?NaN:p[2]]));route=r;elevStats(route)}catch(e){}}
+  const r=buildRoute(s.name||'',s.pts.map(p=>[p[0],p[1],p[2]==null?NaN:p[2]]));if(s.duration)r.duration=s.duration;route=r;elevStats(route)}catch(e){}}
 loadSavedRoute();addRouteButtons();drawProfile();updateRouteFields();
 window.XJ6_route={parseGpx,buildRoute,elevStats,gradientExpr,importGpxText,get route(){return route},get idx(){return routeIdx}}; // exposed for testing
+// ---- Route planner (V0.5.0) ----
+// Destination search (Nominatim / OpenStreetMap) or a tap on the map, then routing with BRouter (brouter.de, free, no key).
+// Modes: 'curvy' = own BRouter profile (minor paved roads, no motorways) + curvature scoring of alternatives (Kurviger-like),
+//        'fast'  = BRouter car-fast, 'eco' = BRouter car-eco (energy saving).
+const BROUTER='https://brouter.de/brouter',NOMINATIM='https://nominatim.openstreetmap.org/search';
+const CURVY_MAX_DETOUR=1.6;   // curvy route may be at most 60% longer than the fastest one
+const CURVY_ALTS=[0,1,2,3];   // BRouter alternatives that are scored for curvature
+const MODE_KEY='xj6-pwa-route-mode',MODE_NAMES={curvy:'Kręta',fast:'Najszybsza',eco:'Ekonomiczna'};
+// Own profile for curvy riding: prefers secondary / tertiary / unclassified paved roads, avoids motorways, trunk roads,
+// towns, unpaved roads and private access. Climbs are not penalised (hills usually mean bends).
+const CURVY_PROFILE=[
+'---context:global',
+'assign validForCars 1',
+'assign pass1coefficient 1',
+'assign pass2coefficient 0',
+'assign downhillcost 0',
+'assign downhillcutoff 0',
+'assign uphillcost 0',
+'assign uphillcutoff 0',
+'assign turnInstructionMode 0',
+'---context:way',
+'assign ismotorway or highway=motorway highway=motorway_link',
+'assign istrunk or highway=trunk highway=trunk_link',
+'assign isprimary or highway=primary highway=primary_link',
+'assign issecondary or highway=secondary highway=secondary_link',
+'assign istertiary or highway=tertiary highway=tertiary_link',
+'assign isminor highway=unclassified',
+'assign isurban or highway=residential highway=living_street',
+'assign isservice highway=service',
+'assign isunpaved or surface=unpaved or surface=gravel or surface=dirt or surface=ground or surface=grass or surface=sand surface=compacted',
+'assign noaccess or access=no or access=private or motor_vehicle=no motorcar=no',
+'assign isroundabout junction=roundabout',
+'assign isoneway or isroundabout or oneway=yes ismotorway',
+'assign badoneway switch reversedirection=yes isoneway oneway=-1',
+'assign basecost switch ismotorway 4 switch istrunk 2.5 switch isprimary 1.6 switch issecondary 1 switch istertiary 1 switch isminor 1.25 switch isurban 3 switch isservice 6 10000',
+'assign costfactor switch or noaccess badoneway 10000 switch isunpaved 10000 basecost',
+'assign turncost 0',
+'assign initialcost 0',
+'---context:node',
+'assign initialcost switch or barrier=bollard barrier=block 1000000 0',
+''].join('\n');
+let curvyProfileId=null;
+let planMode='curvy';try{const m=localStorage.getItem(MODE_KEY);if(MODE_NAMES[m])planMode=m}catch(e){}
+let planDest=null,pickOnMap=false,planPanel=null,btnPlan=null;
+// Curvature score: total heading change per km, counting only real bends (10°..150° over 25 m steps; ignores GPS noise and junction U-turns)
+function bearing(a,b){const r=Math.PI/180,y=Math.sin((b[0]-a[0])*r)*Math.cos(b[1]*r),x=Math.cos(a[1]*r)*Math.sin(b[1]*r)-Math.sin(a[1]*r)*Math.cos(b[1]*r)*Math.cos((b[0]-a[0])*r);return Math.atan2(y,x)/r}
+function resample(pts,step){const out=[pts[0]];let acc=0;for(let i=1;i<pts.length;i++){const d=hav(pts[i-1],pts[i]);acc+=d;if(acc>=step){out.push(pts[i]);acc=0}}if(out[out.length-1]!==pts[pts.length-1])out.push(pts[pts.length-1]);return out}
+function curvature(pts){if(!pts||pts.length<3)return 0;const p=resample(pts,25);let turn=0,len=0;
+  for(let i=1;i<p.length;i++)len+=hav(p[i-1],p[i]);
+  for(let i=2;i<p.length;i++){let d=Math.abs(bearing(p[i-1],p[i])-bearing(p[i-2],p[i-1]));if(d>180)d=360-d;if(d>=10&&d<=150)turn+=d}
+  return len>0?turn/(len/1000):0}
+async function uploadCurvyProfile(){if(curvyProfileId)return curvyProfileId;
+  const r=await fetch(BROUTER+'/profile',{method:'POST',body:CURVY_PROFILE});if(!r.ok)throw new Error('profil '+r.status);
+  const j=await r.json();if(!j||!j.profileid||j.error)throw new Error('profil: '+(j&&j.error||'brak id'));curvyProfileId=j.profileid;return curvyProfileId}
+// One BRouter request -> {pts:[[lon,lat,ele]], length m, time s}
+async function brouter(from,to,profile,alt){const url=BROUTER+'?lonlats='+from[0].toFixed(6)+','+from[1].toFixed(6)+'|'+to[0].toFixed(6)+','+to[1].toFixed(6)+'&profile='+encodeURIComponent(profile)+'&alternativeidx='+(alt||0)+'&format=geojson';
+  const r=await fetch(url);const txt=await r.text();if(!r.ok)throw new Error(txt.slice(0,120)||('HTTP '+r.status));
+  let j;try{j=JSON.parse(txt)}catch(e){throw new Error(txt.slice(0,120))}const f=j.features&&j.features[0];if(!f||!f.geometry||!f.geometry.coordinates)throw new Error('brak trasy');
+  const pts=f.geometry.coordinates.map(c=>[c[0],c[1],Number.isFinite(c[2])?c[2]:NaN]);const pr=f.properties||{};
+  return{pts,length:Number(pr['track-length'])||NaN,time:Number(pr['total-time'])||NaN,profile,alt}}
+async function planRoute(from,to,mode,say){
+  if(mode==='fast')return Object.assign(await brouter(from,to,'car-fast',0),{note:''});
+  if(mode==='eco')return Object.assign(await brouter(from,to,'car-eco',0),{note:''});
+  // curvy: fastest route as distance reference, then candidates from the own profile (or car-eco if the profile is rejected)
+  say('Kręta: trasa odniesienia…');const ref=await brouter(from,to,'car-fast',0);const refLen=ref.length||buildRoute('',ref.pts).total;
+  let prof='car-eco',note='';try{say('Kręta: wysyłam profil…');prof=await uploadCurvyProfile()}catch(e){note='profil kręty odrzucony ('+e.message+'), użyto car-eco'}
+  const cands=[];for(const alt of CURVY_ALTS){try{say('Kręta: wariant '+(alt+1)+'/'+CURVY_ALTS.length+'…');cands.push(await brouter(from,to,prof,alt))}catch(e){
+      if(alt===0&&prof!=='car-eco'){
+        // the server may have dropped an older uploaded profile: upload again once, then fall back to car-eco
+        let retried=false;try{curvyProfileId=null;prof=await uploadCurvyProfile();cands.push(await brouter(from,to,prof,0));retried=true}catch(_){}
+        if(retried)continue;note='profil kręty bez trasy, użyto car-eco';prof='car-eco';try{cands.push(await brouter(from,to,prof,0))}catch(_){}}
+      break}}
+  if(!cands.length)return Object.assign(ref,{note:'brak wariantu krętego, pokazano najszybszą'});
+  for(const c of cands){c.len=c.length||buildRoute('',c.pts).total;c.curv=curvature(c.pts)}
+  const ok=cands.filter(c=>c.len<=refLen*CURVY_MAX_DETOUR);const pool=ok.length?ok:cands;pool.sort((a,b)=>b.curv-a.curv);
+  const best=pool[0];best.note=(note?note+'; ':'')+'zakręty: '+Math.round(best.curv)+'°/km (najszybsza: '+Math.round(curvature(ref.pts))+'°/km)';return best}
+async function geocode(q){const r=await fetch(NOMINATIM+'?format=jsonv2&limit=5&accept-language=pl&q='+encodeURIComponent(q));if(!r.ok)throw new Error('HTTP '+r.status);
+  const j=await r.json();return(j||[]).map(x=>({name:x.display_name,lon:parseFloat(x.lon),lat:parseFloat(x.lat)})).filter(x=>Number.isFinite(x.lon)&&Number.isFinite(x.lat))}
+// ---- Planner panel (added by code, index.html unchanged) ----
+function el(tag,css,text){const e=document.createElement(tag);if(css)e.style.cssText=css;if(text!==undefined)e.textContent=text;return e}
+const BTN_CSS='border:0;border-radius:8px;padding:8px 10px;margin:3px 4px 3px 0;font:600 14px system-ui,sans-serif;background:#2c4a40;color:#fff;cursor:pointer';
+function buildPlanner(){if(planPanel)return planPanel;
+  planPanel=el('div','position:absolute;left:12px;top:56px;z-index:20;width:min(360px,calc(100% - 140px));max-height:calc(100% - 120px);overflow:auto;background:rgba(16,41,34,.92);color:#fff;border-radius:12px;padding:10px 12px;font:14px system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.35)');
+  planPanel.id='xj6-planner';planPanel.hidden=true;
+  const head=el('div','display:flex;justify-content:space-between;align-items:center;font-weight:700;margin-bottom:6px','Wyznacz trasę');const x=el('button',BTN_CSS+';background:transparent;font-size:18px','✕');x.type='button';x.addEventListener('click',()=>showPlanner(false));head.append(x);
+  const row=el('div','display:flex;gap:4px');const q=el('input','flex:1;min-width:0;border:0;border-radius:8px;padding:8px;font:14px system-ui,sans-serif');q.type='search';q.placeholder='Cel: miejscowość, adres…';q.id='xj6-plan-q';
+  const go=el('button',BTN_CSS,'Szukaj');go.type='button';row.append(q,go);
+  const results=el('div','margin:4px 0');results.id='xj6-plan-results';
+  const pick=el('button',BTN_CSS,'📍 Wskaż cel na mapie');pick.type='button';pick.id='xj6-plan-pick';
+  const dest=el('div','margin:6px 0;opacity:.9','Cel: nie wybrano');dest.id='xj6-plan-dest';
+  const modes=el('div','margin:4px 0');modes.id='xj6-plan-modes';
+  for(const m of ['curvy','fast','eco']){const b=el('button',BTN_CSS,MODE_NAMES[m]);b.type='button';b.dataset.mode=m;b.addEventListener('click',()=>{planMode=m;try{localStorage.setItem(MODE_KEY,m)}catch(e){}paintModes()});modes.append(b)}
+  const calcBtn=el('button',BTN_CSS+';background:#d9a520;color:#102922;width:100%','Wyznacz trasę');calcBtn.type='button';calcBtn.id='xj6-plan-go';
+  const msg=el('div','margin-top:6px;font-size:13px;opacity:.9','');msg.id='xj6-plan-msg';
+  const credit=el('div','margin-top:6px;font-size:11px;opacity:.7','Trasy: BRouter (brouter.de) • Wyszukiwanie: Nominatim, © OpenStreetMap');
+  planPanel.append(head,row,results,pick,dest,modes,calcBtn,msg,credit);
+  const doSearch=async()=>{const t=q.value.trim();if(!t)return;results.textContent='Szukam…';try{const list=await geocode(t);results.textContent='';if(!list.length){results.textContent='Nic nie znaleziono';return}
+      for(const it of list){const b=el('button',BTN_CSS+';display:block;width:100%;text-align:left;font-weight:400;background:#1f3a32',it.name);b.type='button';b.addEventListener('click',()=>{setDest([it.lon,it.lat],it.name.split(',')[0]);results.textContent=''});results.append(b)}}
+    catch(e){results.textContent='Wyszukiwanie niedostępne: '+e.message}};
+  go.addEventListener('click',doSearch);q.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();doSearch()}});
+  pick.addEventListener('click',()=>{pickOnMap=true;planPanel.hidden=true;status('Dotknij mapy w miejscu celu')});
+  calcBtn.addEventListener('click',runPlan);
+  const host=(map&&map.getContainer&&map.getContainer().parentElement)||document.body;host.append(planPanel);paintModes();return planPanel}
+function paintModes(){if(!planPanel)return;for(const b of planPanel.querySelectorAll('#xj6-plan-modes button')){const on=b.dataset.mode===planMode;b.style.background=on?'#75b6a0':'#2c4a40';b.style.color=on?'#102922':'#fff'}}
+function setDest(lonlat,name){planDest={lonlat,name:name||(lonlat[1].toFixed(4)+', '+lonlat[0].toFixed(4))};const d=document.getElementById('xj6-plan-dest');if(d)d.textContent='Cel: '+planDest.name}
+function showPlanner(v){buildPlanner();planPanel.hidden=!v;if(!v)pickOnMap=false}
+function planMsg(t){const m=document.getElementById('xj6-plan-msg');if(m)m.textContent=t;status(t)}
+async function runPlan(){if(!planDest){planMsg('Najpierw wybierz cel');return}
+  let from;if(last)from=[last.longitude,last.latitude];else if(map){const c=map.getCenter();from=[c.lng,c.lat];planMsg('Brak GPS – start ze środka mapy')}else{planMsg('Brak pozycji startowej');return}
+  const go=document.getElementById('xj6-plan-go');if(go)go.disabled=true;
+  try{const res=await planRoute(from,planDest.lonlat,planMode,planMsg);
+    const r=buildRoute(MODE_NAMES[planMode]+' → '+planDest.name,res.pts);if(Number.isFinite(res.time))r.duration=res.time;
+    await fillElevations(r,f=>planMsg('Wysokości z terenu '+Math.round(f*100)+'%'));
+    setRoute(r,true);saveRoute();showPlanner(false);
+    status(MODE_NAMES[planMode]+': '+fmtKm(r.total)+(r.duration?', ok. '+fmtDur(r.duration):'')+(res.note?' • '+res.note:''))}
+  catch(e){planMsg('Nie udało się wyznaczyć trasy: '+e.message)}finally{if(go)go.disabled=false}}
+function addPlanButton(){if(btnPlan||!btnGpx)return;btnPlan=document.createElement('button');btnPlan.type='button';btnPlan.className=btnGpx.className;btnPlan.textContent='➤';btnPlan.title='Wyznacz trasę';btnPlan.setAttribute('aria-label','Wyznacz trasę');
+  btnPlan.addEventListener('click',()=>{buildPlanner();showPlanner(planPanel.hidden)});btnGpx.before(btnPlan)}
+function onMapClickForPlan(e){if(!pickOnMap||!e||!e.lngLat)return;pickOnMap=false;setDest([e.lngLat.lng,e.lngLat.lat]);showPlanner(true);planMsg('Cel wybrany – wybierz rodzaj trasy i naciśnij Wyznacz')}
+addPlanButton();
+window.XJ6_plan={resetProfile(){curvyProfileId=null},curvature,planRoute,geocode,setDest,runPlan,CURVY_PROFILE,get mode(){return planMode},set mode(m){planMode=m}}; // exposed for testing
 // ---- Precipitation radar (V0.3.1 legend colors, V0.3.4: 50% more transparent, V0.3.5: below roads/buildings/names) ----
 // RainViewer public API: free for personal use, no key, max zoom 7, new frame every 10 min on their side
 const RADAR_API='https://api.rainviewer.com/public/weather-maps.json',RADAR_REFRESH_MS=60000,RADAR_OPACITY=0.375; // V0.3.1 used 0.75
@@ -248,9 +371,10 @@ document.addEventListener&&document.addEventListener('visibilitychange',()=>{if(
 if(!radarOn)$('radarTime').textContent='Radar: wyłączony';
 if(navigator.geolocation)navigator.geolocation.watchPosition(setFix,e=>status('GPS: '+e.message),{enableHighAccuracy:true,maximumAge:3000,timeout:15000});else status('GPS niedostępny');
 function loadMap(){const script=document.createElement('script');script.src='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.js';script.onload=()=>{const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.css';document.head.append(css);try{
-  map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{customAttribution:'Teren © Mapterhorn'}});
+  map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{customAttribution:'Teren © Mapterhorn | Trasy: BRouter | Wyszukiwanie: Nominatim'}});
   ensureMarker();
   map.on('load',()=>{$('fallback').style.display='none';tidyStyle();addTerrain();startRadar();if(route)drawRouteOnMap(false)});
+  map.on('click',onMapClickForPlan);
   map.on('error',e=>{
     if(e&&(e.sourceId==='xj6-dem'||e.sourceId==='xj6-hill')){if(!terrainFailed){terrainFailed=true;try{map.setTerrain(null)}catch(_){}status('Teren 3D chwilowo niedostępny – mapa działa w 2D')}return}
     if(e&&e.sourceId==='xj6-radar')return; // a missing radar tile must not hide the map
