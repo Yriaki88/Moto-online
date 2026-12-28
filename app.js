@@ -13,10 +13,9 @@ function firstLabelLayer(){const layers=map.getStyle().layers||[];const l=layers
 function radarBeforeLayer(){const layers=map.getStyle().layers||[];
   const l=layers.find(x=>['transportation','building','aeroway'].includes(x['source-layer'])||x.type==='fill-extrusion'||x.type==='symbol');
   return l?l.id:firstLabelLayer()}
-// Map style tidy-up for 3D (V0.3.7)
+// Map style tidy-up for 3D (V0.3.7 / V0.3.8)
 // - road numbers: one per road section, in its middle, instead of repeating along the road
-// - street names (V0.3.8): back along the road, but twice as far apart as in the base style,
-//   so every visible named street keeps a name (one in the middle per section hid too many names)
+// - street names: along the road, twice as far apart as in the base style
 // - road names and numbers stand upright facing the camera, so in 3D they do not sink behind the road
 // - 3D buildings fully opaque with fixed height: semi-transparent extrusions and height growing with zoom flicker on 3D terrain
 const STREET_NAME_SPACING=500; // px between repeated street names (base style: 250)
@@ -73,6 +72,7 @@ function setFix(p){last=p.coords;const a=p.coords.altitude,aAcc=p.coords.altitud
   const gpsAltOk=Number.isFinite(a)&&!(Number.isFinite(aAcc)&&aAcc>50);
   if(gpsAltOk)$('alt').textContent=Math.round(a)+' m (GPS)';else showTerrainAltitude(p.coords);
   status('GPS: '+p.coords.latitude.toFixed(5)+', '+p.coords.longitude.toFixed(5)+' • ±'+Math.round(p.coords.accuracy)+' m');
+  routeProgress(p.coords);
   if(!map)return;ensureMarker();const point=[p.coords.longitude,p.coords.latitude];
   const hasHeading=Number.isFinite(p.coords.heading)&&Number.isFinite(p.coords.speed)&&p.coords.speed>1;
   if(marker){marker.setLngLat(point);if(!marker._map)marker.addTo(map);pinEl.classList.toggle('no-heading',!hasHeading);if(hasHeading)marker.setRotation(p.coords.heading)}
@@ -80,6 +80,109 @@ function setFix(p){last=p.coords;const a=p.coords.altitude,aAcc=p.coords.altitud
   // Keep the last bearing when stationary instead of snapping back to north
   const bearing=hasHeading?p.coords.heading:map.getBearing();
   map.easeTo({center:point,bearing:bearing,zoom:Math.max(map.getZoom(),mode3d?ZOOM_FOLLOW:12),pitch:mode3d?PITCH_3D:0,duration:750})}
+// ---- GPX route (V0.4.0) ----
+// Import a GPX file, draw the route colored by elevation, show the elevation profile and distance / time to the end.
+const ROUTE_KEY='xj6-pwa-route',ROUTE_AVG_KMH=60,ROUTE_OFF_M=300,ELEV_STEP_M=100;
+let route=null; // {name, pts:[[lon,lat,ele]], cum:[m], total, min, max, ascent}
+let routeIdx=-1; // index of the route point nearest to the current GPS position (-1 = off route / unknown)
+function hav(a,b){const R=6371000,r=Math.PI/180,dLat=(b[1]-a[1])*r,dLon=(b[0]-a[0])*r;const s=Math.sin(dLat/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.min(1,Math.sqrt(s)))}
+// Simple text parser (no DOMParser needed): track points, else route points, else waypoints
+function parseGpx(text){const pts=[];let name='';const nm=/<name>\s*(?:<!\[CDATA\[)?([^<\]]*)/i.exec(text);if(nm)name=nm[1].trim();
+  for(const tag of ['trkpt','rtept','wpt']){const re=new RegExp('<'+tag+'\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/'+tag+'>)','gi');let m;
+    while((m=re.exec(text))){const la=/\blat\s*=\s*["']([^"']+)/i.exec(m[1]),lo=/\blon\s*=\s*["']([^"']+)/i.exec(m[1]);if(!la||!lo)continue;
+      const lat=parseFloat(la[1]),lon=parseFloat(lo[1]);if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)continue;
+      const e=m[2]?/<ele>\s*([-0-9.eE+]+)\s*<\/ele>/i.exec(m[2]):null;const ele=e?parseFloat(e[1]):NaN;pts.push([lon,lat,Number.isFinite(ele)?ele:NaN])}
+    if(pts.length>=2)break;pts.length=0}
+  return{name,pts}}
+function buildRoute(name,pts){const cum=[0];for(let i=1;i<pts.length;i++)cum.push(cum[i-1]+hav(pts[i-1],pts[i]));
+  return{name,pts,cum,total:cum[cum.length-1]}}
+function elevStats(r){let min=Infinity,max=-Infinity,asc=0,prev=null;for(const p of r.pts){const e=p[2];if(!Number.isFinite(e))continue;if(e<min)min=e;if(e>max)max=e;
+    // 5 m threshold so GPS / DEM noise does not inflate the total climb
+    if(prev===null)prev=e;else if(e-prev>=5){asc+=e-prev;prev=e}else if(prev-e>=5)prev=e}
+  r.min=min;r.max=max;r.ascent=Math.round(asc)}
+// Fill missing elevations from the terrain tiles: sample every ELEV_STEP_M, grouped by tile, then interpolate
+async function fillElevations(r,onProgress){const n=r.pts.length;const missing=r.pts.filter(p=>!Number.isFinite(p[2])).length;if(missing<n*0.5)return;
+  const idx=[0];let lastD=0;for(let i=1;i<n;i++){if(r.cum[i]-lastD>=ELEV_STEP_M||i===n-1){idx.push(i);lastD=r.cum[i]}}
+  const byTile=new Map();for(const i of idx){const t=demTileFor(r.pts[i][1],r.pts[i][0]);const k=t.x+'/'+t.y;if(!byTile.has(k))byTile.set(k,[]);byTile.get(k).push(i)}
+  const known=new Map();let done=0;
+  for(const list of byTile.values()){for(const i of list){try{const e=await terrainAltitude(r.pts[i][1],r.pts[i][0]);if(Number.isFinite(e))known.set(i,e)}catch(e){}done++}
+    if(onProgress)onProgress(done/idx.length)}
+  const ks=[...known.keys()].sort((a,b)=>a-b);if(!ks.length)return;
+  for(let i=0;i<n;i++){if(Number.isFinite(r.pts[i][2]))continue;let j=0;while(j<ks.length-1&&ks[j+1]<=i)j++;const a=ks[j],b=ks[Math.min(j+1,ks.length-1)];
+    const ea=known.get(a),eb=known.get(b);r.pts[i][2]=(b===a||i<=a)?ea:(i>=b?eb:ea+(eb-ea)*(r.cum[i]-r.cum[a])/(r.cum[b]-r.cum[a]))}}
+// Elevation color scale, relative to the route's own lowest / highest point: green - yellow - orange - red
+const ELEV_COLORS=[[0,[47,163,90]],[0.4,[244,208,63]],[0.7,[240,138,36]],[1,[214,48,49]]];
+function elevColor(t){t=Math.max(0,Math.min(1,t));for(let i=1;i<ELEV_COLORS.length;i++){const[a,ca]=ELEV_COLORS[i-1],[b,cb]=ELEV_COLORS[i];if(t<=b){const f=(t-a)/(b-a);return'rgb('+ca.map((v,k)=>Math.round(v+(cb[k]-v)*f)).join(',')+')'}}return'rgb(214,48,49)'}
+function elevT(r,e){return r.max>r.min?(e-r.min)/(r.max-r.min):0.5}
+function gradientExpr(r){const stops=['interpolate',['linear'],['line-progress']];const N=Math.min(200,r.pts.length);let lastP=-1;
+  for(let k=0;k<N;k++){const i=Math.round(k*(r.pts.length-1)/(N-1));const p=r.total>0?r.cum[i]/r.total:k/(N-1);if(p<=lastP)continue;lastP=p;stops.push(p,elevColor(elevT(r,r.pts[i][2])))}
+  if(stops.length<7){stops.push(lastP<0?0:1,elevColor(0.5));if(stops.length<7)stops.push(1,elevColor(0.5))}
+  return stops}
+function routeGeoJSON(r){return{type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:r.pts.map(p=>[p[0],p[1]])}}]}}
+function drawRouteOnMap(fit){if(!map||!route||!map.getStyle)return;try{
+  const data=routeGeoJSON(route);const src=map.getSource('xj6-route');
+  if(src&&src.setData)src.setData(data);else{
+    map.addSource('xj6-route',{type:'geojson',data,lineMetrics:true});
+    const before=firstLabelLayer();
+    map.addLayer({id:'xj6-route-casing',type:'line',source:'xj6-route',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#ffffff','line-width':['interpolate',['linear'],['zoom'],8,5,14,11,18,18],'line-opacity':0.9}},before);
+    map.addLayer({id:'xj6-route',type:'line',source:'xj6-route',layout:{'line-join':'round','line-cap':'round'},paint:{'line-width':['interpolate',['linear'],['zoom'],8,3,14,7,18,12]}},before)}
+  map.setPaintProperty('xj6-route','line-gradient',gradientExpr(route));
+  if(fit){let w=180,s=90,e=-180,n=-90;for(const p of route.pts){if(p[0]<w)w=p[0];if(p[0]>e)e=p[0];if(p[1]<s)s=p[1];if(p[1]>n)n=p[1]}
+    follow=false;$('btnFollow').hidden=false;map.fitBounds([[w,s],[e,n]],{padding:60,pitch:0,bearing:0,duration:800})}
+}catch(e){status('Trasa: błąd rysowania – '+e.message)}}
+function removeRouteFromMap(){if(!map)return;try{for(const id of ['xj6-route','xj6-route-casing'])if(map.getLayer(id))map.removeLayer(id);if(map.getSource('xj6-route'))map.removeSource('xj6-route')}catch(e){}}
+// ---- Existing panels: elevation profile placeholder and distance / time fields are found by their visible labels ----
+function findByText(txt){const all=document.querySelectorAll?document.querySelectorAll('body *'):[];let best=null;
+  for(const el of all){if(el.id==='xj6-profile'||el.tagName==='SCRIPT'||el.tagName==='STYLE')continue;const t=el.textContent||'';if(t.includes(txt)&&(!best||best.contains&&best.contains(el)))best=el}return best}
+function valueElFor(label){const box=findByText(label);if(!box)return null;const v=box.querySelector&&box.querySelector('b,strong');if(v)return v;
+  const p=box.parentElement;return p&&p.querySelector?p.querySelector('b,strong'):null}
+let distEl=null,timeEl=null,profileHost=null,profileCanvas=null,profileInfo=null,profileOrig='';
+function ensurePanels(){if(!distEl)distEl=valueElFor('Odległość');if(!timeEl)timeEl=valueElFor('Czas do celu');
+  if(!profileHost){profileHost=findByText('Profil wysokości');if(profileHost)profileOrig=profileHost.textContent}}
+function fmtKm(m){return m>=10000?Math.round(m/1000)+' km':(m/1000).toFixed(1).replace('.',',')+' km'}
+function fmtDur(s){const h=Math.floor(s/3600),m=Math.round((s%3600)/60);return h?h+' h '+String(m).padStart(2,'0')+' min':m+' min'}
+function updateRouteFields(){ensurePanels();if(!route){if(distEl)distEl.textContent='—';if(timeEl)timeEl.textContent='—';return}
+  const left=routeIdx>=0?route.total-route.cum[routeIdx]:route.total;
+  if(distEl)distEl.textContent=fmtKm(left);if(timeEl)timeEl.textContent=fmtDur(left/(ROUTE_AVG_KMH/3.6))}
+// Elevation profile drawn into the existing placeholder (full route; white line = current position)
+function drawProfile(){ensurePanels();if(!profileHost)return;
+  if(!route){if(profileCanvas){profileCanvas.remove();profileCanvas=null}if(profileInfo){profileInfo.remove();profileInfo=null}profileHost.textContent=profileOrig;return}
+  if(!profileCanvas){profileHost.textContent='';profileInfo=document.createElement('div');profileInfo.style.cssText='font-size:12px;line-height:16px;opacity:.9';
+    profileCanvas=document.createElement('canvas');profileCanvas.id='xj6-profile';profileCanvas.style.cssText='display:block;width:100%;height:64px';profileHost.append(profileInfo,profileCanvas)}
+  profileInfo.textContent=(route.name?route.name+' • ':'')+fmtKm(route.total)+' • ↑ '+(route.ascent||0)+' m • '+(Number.isFinite(route.min)?Math.round(route.min)+'–'+Math.round(route.max)+' m n.p.m.':'brak wysokości');
+  const W=Math.max(200,Math.round(profileCanvas.clientWidth||profileHost.clientWidth||600)),H=64,dpr=(typeof window!=='undefined'&&window.devicePixelRatio)||1;
+  profileCanvas.width=W*dpr;profileCanvas.height=H*dpr;const ctx=profileCanvas.getContext&&profileCanvas.getContext('2d');if(!ctx||!Number.isFinite(route.min))return;
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);const pad=4,span=Math.max(1,route.max-route.min);
+  const X=i=>route.total>0?route.cum[i]/route.total*W:0,Y=e=>H-pad-(e-route.min)/span*(H-2*pad);
+  const step=Math.max(1,Math.floor(route.pts.length/W));
+  for(let i=step;i<route.pts.length;i+=step){const a=i-step;ctx.fillStyle=elevColor(elevT(route,route.pts[i][2]));ctx.beginPath();ctx.moveTo(X(a),H);ctx.lineTo(X(a),Y(route.pts[a][2]));ctx.lineTo(X(i),Y(route.pts[i][2]));ctx.lineTo(X(i),H);ctx.closePath();ctx.fill()}
+  if(routeIdx>=0){const x=X(routeIdx);ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}}
+// Nearest route point to the GPS position; off route if farther than ROUTE_OFF_M
+function routeProgress(c){if(!route)return;const me=[c.longitude,c.latitude];let best=-1,bd=Infinity;
+  for(let i=0;i<route.pts.length;i++){const d=hav(me,route.pts[i]);if(d<bd){bd=d;best=i}}
+  const idx=bd<=ROUTE_OFF_M?best:-1;if(idx!==routeIdx){routeIdx=idx;drawProfile()}updateRouteFields()}
+function saveRoute(){try{localStorage.setItem(ROUTE_KEY,JSON.stringify({name:route.name,pts:route.pts.map(p=>[+p[0].toFixed(6),+p[1].toFixed(6),Number.isFinite(p[2])?Math.round(p[2]*10)/10:null])}))}catch(e){status('Trasa wczytana, ale za duża do zapamiętania po zamknięciu aplikacji')}}
+function setRoute(r,fit){route=r;routeIdx=-1;elevStats(route);drawRouteOnMap(fit);drawProfile();updateRouteFields();if(last)routeProgress(last);updateRouteButtons()}
+function clearRoute(){route=null;routeIdx=-1;try{localStorage.removeItem(ROUTE_KEY)}catch(e){}removeRouteFromMap();drawProfile();updateRouteFields();updateRouteButtons()}
+async function importGpxText(text){const g=parseGpx(text);if(g.pts.length<2){alert('W pliku nie ma trasy (brak punktów trkpt / rtept / wpt).');return false}
+  const r=buildRoute(g.name,g.pts);status('Trasa: '+g.pts.length+' punktów, '+fmtKm(r.total));
+  await fillElevations(r,f=>status('Trasa: wysokości z terenu '+Math.round(f*100)+'%'));
+  setRoute(r,true);saveRoute();status('Trasa wczytana: '+fmtKm(r.total)+', ↑ '+r.ascent+' m');return true}
+// Buttons added next to the existing ☂ button, using its style
+let btnGpx=null,btnClear=null,fileInput=null;
+function addRouteButtons(){const ref=$('btnRadar');if(!ref||btnGpx)return;
+  fileInput=document.createElement('input');fileInput.type='file';fileInput.hidden=true; // no accept filter: Android often does not know the GPX file type
+  fileInput.addEventListener('change',async()=>{const f=fileInput.files&&fileInput.files[0];fileInput.value='';if(!f)return;try{await importGpxText(await f.text())}catch(e){alert('Nie udało się wczytać pliku: '+e.message)}});
+  btnGpx=document.createElement('button');btnGpx.type='button';btnGpx.className=ref.className.replace(/\boff\b/,'').trim();btnGpx.textContent='GPX';btnGpx.title='Wczytaj trasę GPX';btnGpx.setAttribute('aria-label','Wczytaj trasę GPX');
+  btnGpx.addEventListener('click',()=>fileInput.click());
+  btnClear=document.createElement('button');btnClear.type='button';btnClear.className=btnGpx.className;btnClear.textContent='✕';btnClear.title='Usuń trasę';btnClear.setAttribute('aria-label','Usuń trasę');
+  btnClear.addEventListener('click',()=>{if(confirm('Usunąć trasę z mapy?'))clearRoute()});
+  ref.after(btnGpx,btnClear,fileInput);updateRouteButtons()}
+function updateRouteButtons(){if(btnClear)btnClear.hidden=!route}
+function loadSavedRoute(){try{const s=JSON.parse(localStorage.getItem(ROUTE_KEY)||'null');if(!s||!Array.isArray(s.pts)||s.pts.length<2)return;
+  const r=buildRoute(s.name||'',s.pts.map(p=>[p[0],p[1],p[2]==null?NaN:p[2]]));route=r;elevStats(route)}catch(e){}}
+loadSavedRoute();addRouteButtons();drawProfile();updateRouteFields();
+window.XJ6_route={parseGpx,buildRoute,elevStats,gradientExpr,importGpxText,get route(){return route},get idx(){return routeIdx}}; // exposed for testing
 // ---- Precipitation radar (V0.3.1 legend colors, V0.3.4: 50% more transparent, V0.3.5: below roads/buildings/names) ----
 // RainViewer public API: free for personal use, no key, max zoom 7, new frame every 10 min on their side
 const RADAR_API='https://api.rainviewer.com/public/weather-maps.json',RADAR_REFRESH_MS=60000,RADAR_OPACITY=0.375; // V0.3.1 used 0.75
@@ -143,7 +246,7 @@ if(navigator.geolocation)navigator.geolocation.watchPosition(setFix,e=>status('G
 function loadMap(){const script=document.createElement('script');script.src='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.js';script.onload=()=>{const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.css';document.head.append(css);try{
   map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{customAttribution:'Teren © Mapterhorn'}});
   ensureMarker();
-  map.on('load',()=>{$('fallback').style.display='none';tidyStyle();addTerrain();startRadar()});
+  map.on('load',()=>{$('fallback').style.display='none';tidyStyle();addTerrain();startRadar();if(route)drawRouteOnMap(false)});
   map.on('error',e=>{
     if(e&&(e.sourceId==='xj6-dem'||e.sourceId==='xj6-hill')){if(!terrainFailed){terrainFailed=true;try{map.setTerrain(null)}catch(_){}status('Teren 3D chwilowo niedostępny – mapa działa w 2D')}return}
     if(e&&e.sourceId==='xj6-radar')return; // a missing radar tile must not hide the map
