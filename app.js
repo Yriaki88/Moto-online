@@ -2,6 +2,7 @@
 // ---- 3D terrain settings (V0.2) ----
 const DEM_URL='https://tiles.mapterhorn.com/tilejson.json';
 const PITCH_3D=60,ZOOM_FOLLOW=14,EXAGGERATION=1.3;
+const DEM_TILE_3D='https://tiles.mapterhorn.com/{z}/{x}/{y}.webp',DEM_3D_MAXZOOM=12;
 let mode3d=true,follow=true,terrainReady=false,terrainFailed=false;
 try{mode3d=localStorage.getItem('xj6-pwa-3d')!=='0'}catch(e){}
 // Button shows the mode you switch TO
@@ -19,7 +20,9 @@ function tidyShields(){try{for(const l of (map.getStyle().layers||[])){
   if(/shield/i.test(l.id)||(l.layout&&l.layout['icon-image']))map.setLayoutProperty(l.id,'symbol-placement','line-center')}}catch(e){}}
 // Adds DEM sources, hillshade layer and terrain once the style is loaded
 function addTerrain(){if(!map||terrainReady)return;try{
-  map.addSource('xj6-dem',{type:'raster-dem',url:DEM_URL});
+  // V0.3.6: 3D surface uses one fixed detail level (z12) instead of switching levels while moving.
+  // Switching levels changed the ground height under buildings and names, so they jumped up and down.
+  map.addSource('xj6-dem',{type:'raster-dem',tiles:[DEM_TILE_3D],encoding:'terrarium',tileSize:512,minzoom:0,maxzoom:DEM_3D_MAXZOOM});
   map.addSource('xj6-hill',{type:'raster-dem',url:DEM_URL});
   // Put hillshade below roads and labels so the map stays readable
   const layers=map.getStyle().layers||[];const firstLine=layers.find(l=>l.type==='line'||l.type==='symbol');
