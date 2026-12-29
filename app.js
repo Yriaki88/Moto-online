@@ -799,9 +799,17 @@
     const q=route.pts[route.pts.length-1],name=(route.name||'').split('→').pop().trim();const e=document.createElement('div');
     e.innerHTML='<span style="font-size:22px">🏁</span>'+(name?'<span style="font:700 13px system-ui;color:#fff;background:rgba(16,41,34,.85);border-radius:6px;padding:1px 6px;margin-left:2px">'+name.replace(/[<>&]/g,'')+'</span>':'');
     e.style.cssText='display:flex;align-items:center;transform:translate(10px,-14px)';destMarker=new maplibregl.Marker({element:e}).setLngLat([q[0],q[1]]).addTo(map)}catch(e){}}
+
+  // V0.8.0: editable Mapbox satellite token; EOX fallback.
+  const MAPBOX_DEFAULT='pk.eyJ1IjoieXJpYWtpIiwiYSI6ImNteTk3MjRpbzI5b3kzMW51NzVkeGhsOXcifQ.j2fkgE-V4umb8hy8VD8mNQ', MAPBOX_KEY='xj6-mapbox-token';
+  function mapboxToken(){try{const x=localStorage.getItem(MAPBOX_KEY);return x===null?MAPBOX_DEFAULT:x.trim()}catch(e){return MAPBOX_DEFAULT}}
+  (function(){const box=$('settings');if(!box)return;const label=document.createElement('label');label.textContent='Klucz Mapbox (satelita)';label.style.display='block';const input=document.createElement('input');input.id='xj6-mapbox-key';input.type='text';input.value=mapboxToken();input.style.width='100%';label.append(input);const save=$('save');if(save&&save.parentElement)save.parentElement.before(label);else box.append(label);if(save)save.addEventListener('click',()=>{const v=input.value.trim();if(v&&!/^pk\.[A-Za-z0-9._-]+$/.test(v))return;try{localStorage.setItem(MAPBOX_KEY,v)}catch(e){}},true)})();
+  let satFallback=false;
+  function satTiles(){const t=mapboxToken();return t&&!satFallback?['https://api.mapbox.com/v4/mapbox.satellite/{z}/{x}/{y}@2x.jpg90?access_token='+encodeURIComponent(t)]:['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg']}
+  function satError(e){if(!satOn||satFallback||!e||e.sourceId!=='xj6-sat')return;satFallback=true;const src=map.getSource('xj6-sat');if(src&&src.setTiles)src.setTiles(satTiles());status('Mapbox niedostępny – przełączono na EOX')}
   // Satellite: EOX Sentinel-2 cloudless mosaic (free, attribution required), drawn under roads and names
   function setSatellite(v){satOn=v;if(!map)return;try{
-    if(v&&!map.getSource('xj6-sat')){map.addSource('xj6-sat',{type:'raster',tiles:['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg'],tileSize:256,maxzoom:14,attribution:'Sentinel-2 cloudless © EOX'}); // V0.6.3: z14 = native photo resolution, fewer tile reloads
+    if(v&&!map.getSource('xj6-sat')){map.addSource('xj6-sat',{type:'raster',tiles:satTiles(),tileSize:256,maxzoom:19,attribution:'Imagery © Mapbox; fallback Sentinel-2 cloudless © EOX'}); // V0.6.3: z14 = native photo resolution, fewer tile reloads
       map.addLayer({id:'xj6-sat',type:'raster',source:'xj6-sat',paint:{'raster-opacity':0.9,'raster-fade-duration':0}},map.getLayer('xj6-radar')?'xj6-radar':radarBeforeLayer())} // V0.6.2: below the radar
     if(map.getLayer('xj6-sat'))map.setLayoutProperty('xj6-sat','visibility',v?'visible':'none');
     if(map.getLayer('xj6-sat')&&map.getLayer('xj6-radar'))map.moveLayer('xj6-sat','xj6-radar'); // keep the radar above the photo
@@ -1188,7 +1196,7 @@
     map.on('click',onMapClickForPlan);
     map.on('error',e=>{
       if(e&&(e.sourceId==='xj6-dem'||e.sourceId==='xj6-hill')){if(!terrainFailed){terrainFailed=true;try{map.setTerrain(null)}catch(_){}status('Teren 3D chwilowo niedostępny – mapa działa w 2D')}return}
-      if(e&&e.sourceId==='xj6-radar')return; // a missing radar tile must not hide the map
+      if(e&&e.sourceId==='xj6-sat'){satError(e);return}if(e&&e.sourceId==='xj6-radar')return; // a missing radar tile must not hide the map
       if(!map.loaded())$('fallback').style.display='grid'});
     map.on('dragstart',()=>{if(follow)setFollow(false)});
     map.addControl(new maplibregl.NavigationControl({showCompass:true,visualizePitch:false}) /* V0.6.3: compass only turns north, the 3D tilt stays */,'bottom-left');
