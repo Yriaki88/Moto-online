@@ -833,8 +833,8 @@
   function addExtraButtons(){const ref=btnPlan||btnGpx;if(!ref||document.getElementById('xj6-btn-layers'))return;
     const mk=(id,txt,title,fn)=>{const b=document.createElement('button');b.type='button';b.id=id;b.className=ref.className;b.textContent=txt;b.title=title;b.setAttribute('aria-label',title);b.addEventListener('click',()=>fn(b));return b};
     // V0.6.2: the layer button shows the view you switch TO (🛰 on the map, 🗺 on the satellite photo)
-    const layTitle=()=>satOn?'Przełącz na mapę':'Przełącz na zdjęcia satelitarne';
-    const lay=mk('xj6-btn-layers','🛰',layTitle(),b=>{setSatellite(!satOn);b.textContent=satOn?'🗺':'🛰';b.title=layTitle();b.setAttribute('aria-label',layTitle())});
+    // V0.7.9: the layer button cycles Mapa -> Teren (natural colours, snow on peaks) -> Satelita; it shows the view you switch TO
+    const lay=mk('xj6-btn-layers',modeIcon(nextMode()),modeTitle(),b=>{setMapMode(nextMode());b.textContent=modeIcon(nextMode());b.title=modeTitle();b.setAttribute('aria-label',modeTitle())});
     // V0.6.2: clear wind icon (wind lines), green frame when the wind layer is on
     const wind=mk('xj6-btn-wind','','Wiatr na mapie – włącz / wyłącz',b=>{setWind(!windOn);paintToggle(b,windOn)});wind.innerHTML=WIND_ICON;paintToggle(wind,false);
     const poi=mk('xj6-btn-poi','📍','Miejsca przy trasie (paliwo, biwak, nocleg, jedzenie)',()=>showPoiPanel(!poiPanelOpen()));
@@ -1144,10 +1144,45 @@
   window.XJ6_v070={infoIcons,setAlt,topFree,wxText,attrFlash,attrShow,niceStep,set wxAt(v){wxRadarAt=v[0];wxTempAt=v[1]}};
   window.XJ6_v071={needApproach,apprPanel,runApproach,runReturn,get apprBox(){return apprBox}};
   infoIcons();
+
+  // ===== V0.7.9: natural terrain look (no satellite photo needed) =====
+  // Colour by height from the same DEM as the 3D terrain (green lowlands -> darker forest -> rock -> snow on the peaks),
+  // OpenStreetMap land cover on top in natural colours (forest, grass, farmland, sand, rock, glacier), stronger hillshade.
+  const MODE_KEY2='xj6-pwa-mapmode',MAP_MODES=['map','terrain','sat'];
+  let mapMode='map';try{const m=localStorage.getItem(MODE_KEY2);if(MAP_MODES.includes(m))mapMode=m}catch(e){}
+  const RELIEF_RAMP=['interpolate',['linear'],['elevation'],-50,'#3f7a3a',0,'#6f9e4a',300,'#5f9440',700,'#467f34',1100,'#3d6e30',1500,'#5d6b3c',1800,'#857f64',2100,'#a39e93',2400,'#d7d7d4',2650,'#ffffff'];
+  const LC_COLORS=['match',['get','class'],['wood','forest'],'#2c6127',['grass','meadow','park'],'#86b553',['farmland','farm'],'#a7bf6a',['sand','beach'],'#e3d09b',['rock','bare_rock','scree'],'#9c968c',['ice','glacier'],'#f2f6f8',['wetland','swamp'],'#5c8a58','#7aa64e'];
+  let terrainSaved=null;
+  function nextMode(){return MAP_MODES[(MAP_MODES.indexOf(mapMode)+1)%3]}
+  function modeIcon(m){return m==='terrain'?'⛰':m==='sat'?'🛰':'🗺'}
+  function modeTitle(){const n=nextMode();return 'Przełącz na: '+(n==='terrain'?'teren (kolory natury)':n==='sat'?'zdjęcia satelitarne':'mapę')}
+  function setPaintSafe(id,k,v){try{map.setPaintProperty(id,k,v)}catch(e){}}
+  function applyTerrainLook(on){if(!map||!map.getStyle)return;const layers=map.getStyle().layers||[];
+    if(on&&!terrainSaved){terrainSaved=[];
+      for(const l of layers){const sl=l['source-layer'];
+        const keep=(k)=>{let v;try{v=map.getPaintProperty(l.id,k)}catch(e){}terrainSaved.push([l.id,k,v])};
+        if(l.type==='background'){keep('background-color');setPaintSafe(l.id,'background-color','#6f9e4a')}
+        else if(l.type==='fill'&&sl==='landcover'){keep('fill-color');keep('fill-opacity');setPaintSafe(l.id,'fill-color',LC_COLORS);setPaintSafe(l.id,'fill-opacity',0.55)}
+        else if(l.type==='fill'&&(sl==='park'||(sl==='landuse'&&/park|grass|wood|forest|farm|meadow/.test(l.id)))){keep('fill-color');keep('fill-opacity');setPaintSafe(l.id,'fill-color','#6f9e4a');setPaintSafe(l.id,'fill-opacity',0.35)}
+        else if(l.type==='fill'&&sl==='landuse'){keep('fill-opacity');setPaintSafe(l.id,'fill-opacity',0.35)}
+        else if(l.type==='fill'&&sl==='water'){keep('fill-color');setPaintSafe(l.id,'fill-color','#3f7fb5')}}
+      if(map.getLayer('xj6-hillshade')){for(const k of ['hillshade-exaggeration','hillshade-shadow-color','hillshade-highlight-color'])terrainSaved.push(['xj6-hillshade',k,map.getPaintProperty('xj6-hillshade',k)]);
+        setPaintSafe('xj6-hillshade','hillshade-exaggeration',0.8);setPaintSafe('xj6-hillshade','hillshade-shadow-color','#14240f');setPaintSafe('xj6-hillshade','hillshade-highlight-color','#fffbe6')}
+      // colour by height: MapLibre 'color-relief' layer (newer MapLibre); if not supported the land cover colours above still apply
+      try{if(!map.getLayer('xj6-relief')&&map.getSource('xj6-hill')){const first=layers.find(l=>l.type!=='background');
+          map.addLayer({id:'xj6-relief',type:'color-relief',source:'xj6-hill',paint:{'color-relief-color':RELIEF_RAMP,'color-relief-opacity':1}},first?first.id:undefined)}}catch(e){status('Kolory wysokości niedostępne – zostaje kolorowanie terenu')}
+    }
+    if(!on&&terrainSaved){for(const [id,k,v] of terrainSaved){if(map.getLayer(id))setPaintSafe(id,k,v===undefined?null:v)}terrainSaved=null;
+      try{if(map.getLayer('xj6-relief'))map.removeLayer('xj6-relief')}catch(e){}}}
+  function setMapMode(m,initial){mapMode=m;try{localStorage.setItem(MODE_KEY2,m)}catch(e){}
+    applyTerrainLook(m==='terrain');if(m==='sat'||satOn)setSatellite(m==='sat');
+    if(map&&map.getLayer('xj6-radar'))setPaintSafe('xj6-radar','raster-opacity',m==='map'?RADAR_OPACITY:RADAR_SAT_OPACITY);
+    const b=document.getElementById('xj6-btn-layers');if(b){b.textContent=modeIcon(nextMode());b.title=modeTitle()}}
+  window.XJ6_v079={setMapMode,get mode(){return mapMode},applyTerrainLook};
   function loadMap(){const script=document.createElement('script');script.src='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.js';script.onload=()=>{const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.css';document.head.append(css);try{
     map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{compact:true,customAttribution:'Teren © Mapterhorn | Trasy: BRouter | Wyszukiwanie: Photon'}});
     ensureMarker();
-    map.on('load',()=>{$('fallback').style.display='none';setTimeout(placeColumn,300);attrSetup();setTimeout(attrSetup,1500);infoIcons();tidyStyle();applyBuildings();addTerrain();startRadar();if(route){drawRouteOnMap(false);onRouteSet()}});
+    map.on('load',()=>{$('fallback').style.display='none';setTimeout(placeColumn,300);attrSetup();setTimeout(attrSetup,1500);infoIcons();tidyStyle();applyBuildings();addTerrain();startRadar();setTimeout(()=>{if(mapMode!=='map')setMapMode(mapMode,true)},0);if(route){drawRouteOnMap(false);onRouteSet()}});
     map.on('moveend',()=>{clearTimeout(windTimer);windTimer=setTimeout(drawWind,800)});
     map.on('rotate',rotateWind); // V0.6.2: wind arrows keep the true direction when the map turns
     map.on('click',onMapClickForPlan);
