@@ -103,7 +103,7 @@
   // Import a GPX file, draw the route colored by elevation, show the elevation profile and distance / time to the end.
   const ROUTE_KEY='xj6-pwa-route',ROUTE_AVG_KMH=60,ROUTE_OFF_M=300,ELEV_STEP_M=100,ASC_STEP_M=10;
   let route=null; // {name, pts:[[lon,lat,ele]], cum:[m], total, min, max, ascent, duration?}
-  let fuelMarkers=[],fuelLimitIdx=-1; // V0.6.1: declared early - the profile drawing uses it while a saved route is loaded at start-up
+  let fuelMarkers=[],fuelLimitIdx=-1,fuelStops=[],fuelSeq=0; // V0.7.5: fuelStops = every planned refuel on the route; // V0.6.1: declared early - the profile drawing uses it while a saved route is loaded at start-up
   let routeIdx=-1; // index of the route point nearest to the current GPS position (-1 = off route / unknown)
   let routeNear=-1,routeNearD=Infinity,lastOnIdx=0; // V0.6.2: nearest route point also when off route, last index while on route
   function hav(a,b){const R=6371000,r=Math.PI/180,dLat=(b[1]-a[1])*r,dLon=(b[0]-a[0])*r;const s=Math.sin(dLat/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.min(1,Math.sqrt(s)))}
@@ -191,7 +191,7 @@
       profileInfo=document.createElement('div');profileInfo.id='xj6-prof-info';profileInfo.style.cssText='font-size:12px;line-height:16px;font-weight:600;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.9);white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
       profileCanvas=document.createElement('canvas');profileCanvas.id='xj6-profile';profileCanvas.style.cssText='display:block;width:100%;height:'+PROF_H+'px;pointer-events:auto;touch-action:none';profileHost.style.pointerEvents='auto';profileHost.append(profileInfo,profileCanvas);
       hookProfile(profileCanvas)}
-    profileInfo.textContent=(route.name?route.name+' • ':'')+fmtKm(route.total)+' • ↑ '+(route.ascent||0)+' m'+(route.info?' • '+route.info:'');
+    profileInfo.textContent=(route.name?route.name+' • ':'')+fmtKm(route.total)+' • ↑ '+(route.ascent||0)+' m'+(fuelStops.length?' • ⛽ '+fuelStops.length+'× tankowanie':'')+(route.info?' • '+route.info:'');
     const W=Math.max(260,Math.round(profileCanvas.clientWidth||profileHost.clientWidth||600)),H=PROF_H,dpr=(typeof window!=='undefined'&&window.devicePixelRatio)||1;
     profileCanvas.width=W*dpr;profileCanvas.height=H*dpr;const ctx=profileCanvas.getContext&&profileCanvas.getContext('2d');if(!ctx||!Number.isFinite(route.min)){profZoomFix();return}
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
@@ -219,7 +219,9 @@
       ctx.fillStyle='#ffd83d';ctx.beginPath();ctx.arc(x,y,5,0,7);ctx.fill();ctx.strokeStyle='#102922';ctx.stroke();
       const lab=fmtKm(route.cum[pickIdx])+' • '+(Number.isFinite(route.pts[pickIdx][2])?Math.round(route.pts[pickIdx][2])+' m':'');ctx.font='700 11px system-ui,sans-serif';ctx.textBaseline='top';
       const tw=ctx.measureText?ctx.measureText(lab).width:60;const tx=Math.min(Math.max(L,x+6),L+PW-tw);ctx.fillStyle='rgba(8,18,32,.85)';ctx.fillRect(tx-2,0,tw+4,14);ctx.fillStyle='#ffd83d';ctx.fillText(lab,tx,1)}
-    if(fuelLimitIdx>0){const x=X(fuelLimitIdx);ctx.strokeStyle='#ff6b5a';ctx.setLineDash&&ctx.setLineDash([4,3]);ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,top-4);ctx.lineTo(x,bot);ctx.stroke();ctx.setLineDash&&ctx.setLineDash([]);ctx.fillStyle='#ff6b5a';ctx.font='12px system-ui';ctx.textBaseline='top';ctx.fillText('⛽',x+2,0)}
+    // V0.7.5: every planned refuel (orange ⛽n) and the end of each safe range (red dashed)
+    for(const f of fuelStops){if(f.lim>0&&f.lim<route.pts.length){const x=X(f.lim);ctx.strokeStyle='#ff6b5a';ctx.setLineDash&&ctx.setLineDash([4,3]);ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,top-4);ctx.lineTo(x,bot);ctx.stroke();ctx.setLineDash&&ctx.setLineDash([])}
+      const xs=X(f.k);ctx.fillStyle='#ff9f1a';ctx.beginPath();ctx.arc(xs,bot-2,4,0,7);ctx.fill();ctx.font='700 11px system-ui';ctx.textBaseline='top';ctx.fillText('⛽'+(fuelStops.length>1?f.n:''),xs+3,0)}
     const bx=W-PROF_RW+4;ctx.fillStyle='#fff';ctx.shadowColor='rgba(0,0,0,.9)';ctx.shadowBlur=3;ctx.textBaseline='top';
     ctx.font='600 15px system-ui,sans-serif';ctx.fillText('Profil trasy',bx,6);
     ctx.font='500 13px system-ui,sans-serif';ctx.fillStyle='#dfe8ee';ctx.fillText('Min: '+Math.round(route.min)+' m',bx+6,29);ctx.fillText('Max: '+Math.round(route.max)+' m',bx+6,49);ctx.shadowBlur=0;profZoomFix()}
@@ -677,20 +679,34 @@
     rainBox.textContent='☔ '+RAIN_NAMES[hit.cls]+(hit.d<500?' – jesteś w strefie opadów':' za ~'+Math.max(1,Math.round(hit.eta/60))+' min ('+fmtKm(hit.d)+')');} // V0.6.2: no vibration
   // ---- 4) Fuel range on the route + fuel stations near the end of the safe range ----
   function safeRangeM(){const f=Number(cfg.fuel),t=Number(cfg.tank),r=Number(cfg.reserve);return f>0&&t>r?(t-r)/f*100*1000:Infinity}
-  function clearFuel(){for(const m of fuelMarkers)try{m.remove()}catch(e){}fuelMarkers=[];fuelLimitIdx=-1}
-  async function fuelPlan(){clearFuel();if(!route)return;const R=safeRangeM();if(!(R<route.total))return;   // assumes a full tank at the route start
-    fuelLimitIdx=route.cum.findIndex(c=>c>=R);drawProfile();
-    // search around 85% of the safe range, so a station is reached before the reserve
-    const k=route.cum.findIndex(c=>c>=R*0.85),p=route.pts[Math.max(0,k)];
-    if(map&&typeof maplibregl!=='undefined'){const e=document.createElement('div');e.textContent='⛽✕';e.title='Koniec bezpiecznego zasięgu';e.style.cssText='font:700 14px system-ui;background:#ff6b5a;color:#fff;border-radius:8px;padding:2px 6px;border:2px solid #fff';
-      const q=route.pts[fuelLimitIdx];fuelMarkers.push(new maplibregl.Marker({element:e}).setLngLat([q[0],q[1]]).addTo(map))}
-    for(const rad of [8000,20000]){try{
-      const ql='[out:json][timeout:20];node[amenity=fuel](around:'+rad+','+p[1].toFixed(5)+','+p[0].toFixed(5)+');out 8;';
+  function clearFuel(){fuelSeq++;for(const m of fuelMarkers)try{m.remove()}catch(e){}fuelMarkers=[];fuelLimitIdx=-1;fuelStops=[]}
+  // V0.7.5: refuels planned along the WHOLE route (approach + GPX + way back), not only the first one.
+  // Full tank at the route start. Each refuel is searched around 85% of the safe range from the previous refuel;
+  // the station closest to the route is taken as the assumed stop and the next range is counted from there.
+  const FUEL_AT=0.85,FUEL_RADII=[8000,20000],FUEL_MAX_STOPS=30;
+  function idxAt(m){const i=route.cum.findIndex(c=>c>=m);return i<0?route.pts.length-1:i}
+  function nearestRouteIdx(ll,from,to){let bi=from,bd=Infinity;for(let i=from;i<=to;i++){const d=hav(ll,route.pts[i]);if(d<bd){bd=d;bi=i}}return{i:bi,d:bd}}
+  async function fuelStations(p){for(const rad of FUEL_RADII){const ql='[out:json][timeout:20];node[amenity=fuel](around:'+rad+','+p[1].toFixed(5)+','+p[0].toFixed(5)+');out 8;';
       const r=await fetch('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(ql));if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();
-      const st=(j.elements||[]).filter(x=>Number.isFinite(x.lat));if(!st.length)continue;
-      if(map&&typeof maplibregl!=='undefined')for(const s of st){const m=poiMarker({lon:s.lon,lat:s.lat,tags:s.tags||{},cat:'fuel'});if(m)fuelMarkers.push(m)} // V0.6.2: clickable
-      status('Paliwo: zasięg '+fmtKm(R)+' – '+st.length+' stacji przed końcem zasięgu');return}catch(e){status('Paliwo: nie udało się pobrać stacji ('+e.message+')');return}}
-    status('Paliwo: zasięg '+fmtKm(R)+' – brak stacji w promieniu 20 km od punktu tankowania')}
+      const st=(j.elements||[]).filter(x=>Number.isFinite(x.lat));if(st.length)return st}return[]}
+  function fuelLimitMarker(i,n){if(!map||typeof maplibregl==='undefined')return;const e=document.createElement('div');e.textContent='⛽✕'+(n>1?' '+n:'');e.title='Koniec bezpiecznego zasięgu'+(n>1?' po tankowaniu '+(n-1):'');
+    e.style.cssText='font:700 14px system-ui;background:#ff6b5a;color:#fff;border-radius:8px;padding:2px 6px;border:2px solid #fff';const q=route.pts[i];fuelMarkers.push(new maplibregl.Marker({element:e}).setLngLat([q[0],q[1]]).addTo(map))}
+  async function fuelPlan(){clearFuel();if(!route)return;const R=safeRangeM();if(!(R<route.total))return;const my=++fuelSeq,r0=route;
+    let pos=0,errs=0;const L=route.pts.length-1;
+    while(route.total-pos>R&&fuelStops.length<FUEL_MAX_STOPS){const n=fuelStops.length+1,lim=idxAt(pos+R),k=idxAt(pos+R*FUEL_AT),p=route.pts[k];
+      if(n===1)fuelLimitIdx=lim;const stop={n,k,lim,at:route.cum[k],stations:0,st:null};fuelStops.push(stop);fuelLimitMarker(lim,n);drawProfile();
+      status('Paliwo: szukam stacji na tankowanie '+n+'…');
+      let st=[];try{st=await fuelStations(p)}catch(e){errs++}
+      if(my!==fuelSeq||route!==r0)return;
+      // stations shown on the map (clickable: add as stop / go there); the one closest to the route between the previous refuel and the end of range is taken
+      const lo=idxAt(pos),best=st.map(s=>({s,o:nearestRouteIdx([s.lon,s.lat],Math.max(lo,0),lim)})).filter(x=>x.o.i>lo).sort((a,b)=>a.o.d-b.o.d||b.o.i-a.o.i)[0];
+      for(const s of st){const m=poiMarker({lon:s.lon,lat:s.lat,tags:s.tags||{},cat:'fuel'});if(m){fuelMarkers.push(m);if(best&&best.s===s){const el=m.getElement&&m.getElement();if(el){el.style.border='3px solid #ff9f1a';el.style.boxShadow='0 0 0 3px rgba(255,159,26,.5)';el.title='Planowane tankowanie '+n+': '+el.title}}}}
+      stop.stations=st.length;if(best){stop.st=best.s;stop.k=best.o.i;stop.at=route.cum[best.o.i]}
+      pos=Math.max(stop.at,pos+1000);drawProfile();if(fuelStops.length<FUEL_MAX_STOPS)await new Promise(r=>setTimeout(r,800))} // short pause: free Overpass server
+    if(my!==fuelSeq||route!==r0)return;drawProfile();
+    const miss=fuelStops.filter(x=>!x.stations).length;
+    status('Paliwo: zasięg '+fmtKm(R)+' – '+fuelStops.length+'× tankowanie na trasie ('+fuelStops.map(x=>'km '+Math.round(x.at/1000)).join(', ')+')'+(miss?' • '+miss+'× brak stacji w promieniu 20 km':'')+(errs?' • serwer stacji nie odpowiedział '+errs+'×':''))}
+  window.XJ6_fuel={fuelPlan,get stops(){return fuelStops}};
   // ---- V0.6.2: POI along the route (V0.6.3: max 5 km from it) or around you when there is no route ----
   // Overpass API (OpenStreetMap). One request per category, results limited, so the free server is not overloaded.
   const POI_MAX_M=5000,POI_LIMIT=150,POI_KEY='xj6-pwa-poi';
