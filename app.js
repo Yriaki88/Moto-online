@@ -1072,8 +1072,19 @@
       const leg=await step('odcinek '+k+'/'+n,()=>planRoute(cur,tgt,mode,t=>say('Odcinek '+k+'/'+n+': '+t)));
       const lp=leg.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);const off=pts.length?pts.length-1:0;
       man=man.concat(shiftMan(hintsToMan(leg.hints,lp.length),off));pts=pts.length?pts.concat(lp.slice(1)):lp;
-      time+=Number.isFinite(leg.time)?leg.time:buildRoute('',lp).total/(ROUTE_AVG_KMH/3.6);const e=lp[lp.length-1];cur=[e[0],e[1]]}
+      time+=Number.isFinite(leg.time)?leg.time:buildRoute('',lp).total/(ROUTE_AVG_KMH/3.6);const e=lp[lp.length-1];cur=[e[0],e[1]];legPreview(pts,to,k<n)}
     return{pts,time,man}}
+  // V0.7.4: legs already calculated are drawn at once (blue line), the rest of the way as a thin dashed line to the target;
+  // the map shows the end of the last ready leg. Removed when the whole route is ready or the calculation fails.
+  function legPreview(pts,to,more){if(!map||!map.getStyle)return;try{
+    const e=pts[pts.length-1],done={type:'Feature',properties:{k:'done'},geometry:{type:'LineString',coordinates:pts.map(p=>[p[0],p[1]])}};
+    const rest={type:'Feature',properties:{k:'rest'},geometry:{type:'LineString',coordinates:more?[[e[0],e[1]],[to[0],to[1]]]:[]}};
+    const data={type:'FeatureCollection',features:[done,rest]};const src=map.getSource('xj6-legs');
+    if(src&&src.setData)src.setData(data);else{map.addSource('xj6-legs',{type:'geojson',data});const before=firstLabelLayer();
+      map.addLayer({id:'xj6-legs',type:'line',source:'xj6-legs',filter:['==',['get','k'],'done'],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#3fb6ff','line-width':['interpolate',['linear'],['zoom'],6,4,12,8],'line-opacity':0.9}},before);
+      map.addLayer({id:'xj6-legs-rest',type:'line',source:'xj6-legs',filter:['==',['get','k'],'rest'],paint:{'line-color':'#3fb6ff','line-width':2,'line-dasharray':[2,2],'line-opacity':0.8}},before)}
+    if(follow)setFollow(false);map.easeTo({center:[e[0],e[1]],duration:600})}catch(err){}}
+  function clearLegPreview(){if(!map)return;try{for(const id of ['xj6-legs-rest','xj6-legs'])if(map.getLayer(id))map.removeLayer(id);if(map.getSource('xj6-legs'))map.removeSource('xj6-legs')}catch(e){}}
   function legMan(res){return res.man||hintsToMan(res.hints,res.pts.length)}
   // step 'go' = approach to the start, step 'back' = way back from the end to where you started
   function apprPanel(v,stepName){if(!apprBox){apprBox=el('div','position:absolute;left:12px;top:56px;z-index:22;width:min(340px,calc(100% - 140px));background:rgba(8,18,32,.92);color:#fff;border:1px solid rgba(63,182,255,.6);border-radius:12px;padding:10px 12px;font:14px system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.4)');
@@ -1096,18 +1107,18 @@
       const nr=buildRoute('Dojazd ('+MODE_NAMES[mode]+') + '+(base.name||'trasa').split('→')[0].trim()+' → '+dest,pts);
       nr.man=legMan(res).concat(shiftMan(base.man,ap.length-1));nr.info=base.info;
       nr.duration=(Number.isFinite(res.time)?res.time:buildRoute('',ap).total/(ROUTE_AVG_KMH/3.6))+routeDur(base);
-      nr.appr={n:ap.length,home:from};await fillElevations(nr);setRoute(nr,true);saveRoute();
+      nr.appr={n:ap.length,home:from};clearLegPreview();await fillElevations(nr);setRoute(nr,true);saveRoute();
       planBusy=false;apprPanel(true,'back');apprMsg('Dojazd dodany: '+fmtKm(buildRoute('',ap).total)+' • cała trasa '+fmtKm(nr.total))}
-    catch(e){apprMsg('Nie udało się wyznaczyć dojazdu: '+e.message+(/watchdog|killed/i.test(e.message)?' (serwer tras przerwał liczenie – spróbuj Najszybsza albo ponownie za chwilę)':''))}finally{planBusy=false}}
+    catch(e){clearLegPreview();apprMsg('Nie udało się wyznaczyć dojazdu: '+e.message+(/watchdog|killed/i.test(e.message)?' (serwer tras przerwał liczenie – spróbuj Najszybsza albo ponownie za chwilę)':''))}finally{planBusy=false}}
   async function runReturn(mode){if(planBusy||!route||!route.appr)return;const base=route,n=base.pts.length-1,from=[base.pts[n][0],base.pts[n][1]],to=base.appr.home;
     planBusy=true;const t0=Date.now();const say=t=>apprMsg(t+' ('+Math.round((Date.now()-t0)/1000)+' s)');
     try{const res=await planLegs(from,to,mode,say);const rp=res.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);if(base!==route)return;
       const nr=buildRoute((base.name||'').split('→')[0].trim()+' + powrót ('+MODE_NAMES[mode]+') → Start',base.pts.concat(rp.slice(1)));
       nr.man=(base.man||[]).concat(shiftMan(legMan(res),n));nr.info=base.info;
       nr.duration=routeDur(base)+(Number.isFinite(res.time)?res.time:buildRoute('',rp).total/(ROUTE_AVG_KMH/3.6));
-      nr.appr={n:base.appr.n,home:base.appr.home,back:true};await fillElevations(nr);setRoute(nr,false);saveRoute();
+      nr.appr={n:base.appr.n,home:base.appr.home,back:true};clearLegPreview();await fillElevations(nr);setRoute(nr,false);saveRoute();
       apprMsg('Powrót dodany: '+fmtKm(buildRoute('',rp).total)+' • cała trasa '+fmtKm(nr.total));setTimeout(()=>{if(apprBox&&apprBox.dataset.step==='back')apprPanel(false)},2500)}
-    catch(e){apprMsg('Nie udało się wyznaczyć powrotu: '+e.message)}finally{planBusy=false}}
+    catch(e){clearLegPreview();apprMsg('Nie udało się wyznaczyć powrotu: '+e.message)}finally{planBusy=false}}
   window.XJ6_v070={infoIcons,setAlt,topFree,wxText,attrFlash,attrShow,niceStep,set wxAt(v){wxRadarAt=v[0];wxTempAt=v[1]}};
   window.XJ6_v071={needApproach,apprPanel,runApproach,runReturn,get apprBox(){return apprBox}};
   infoIcons();
