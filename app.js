@@ -992,8 +992,8 @@
   (function v070Css(){try{const st=document.createElement('style');st.id='xj6-v070';st.textContent=[
     '.xj6-colbtn[hidden]{display:none!important}',
     // bike name: no box, glowing blue underline and a small arrow like the design
-    '#bike{top:8px!important;left:14px!important;max-width:min(32vw,280px)!important;height:auto!important;min-height:0!important;padding:2px 4px 9px!important;border:0!important;border-radius:0!important;box-shadow:none!important;color:#eef4f8!important;font:600 20px system-ui,sans-serif!important;text-shadow:0 1px 4px rgba(0,0,0,.9);z-index:26;'+
-      'background:linear-gradient(90deg,rgba(63,182,255,0),#3fb6ff 12%,#3fb6ff 88%,rgba(63,182,255,0)) no-repeat left bottom/100% 3px!important;filter:drop-shadow(0 3px 4px rgba(63,182,255,.55))}',
+    '#bike{top:8px!important;left:12px!important;max-width:min(32vw,280px)!important;height:auto!important;min-height:0!important;padding:5px 14px 9px!important;color:#fff!important;font:600 19px system-ui,sans-serif!important;z-index:26;'+CARD_CSS+';'+
+      'background-image:linear-gradient(90deg,rgba(63,182,255,0),#3fb6ff 12%,#3fb6ff 88%,rgba(63,182,255,0))!important;background-repeat:no-repeat!important;background-position:left 10px bottom 3px!important;background-size:calc(100% - 20px) 3px!important;filter:drop-shadow(0 2px 4px rgba(63,182,255,.45))}', // V0.7.2: card background like the weather box + neon underline
     '#bike::after{content:"⌄";font-size:16px;margin-left:8px;vertical-align:4px;opacity:.85}',
     // zoom + compass on the left, round
     '.maplibregl-ctrl-bottom-left{left:4px!important}',
@@ -1026,7 +1026,7 @@
     '#settings button{width:auto!important;height:auto!important;border-radius:10px!important;padding:8px 14px!important}',
     'body.xj6-settings #mapBtns,body.xj6-settings #xj6-fly,body.xj6-settings #xj6-nav,body.xj6-settings .maplibregl-ctrl-bottom-left,body.xj6-settings #xj6-gps,body.xj6-settings #xj6-rain,body.xj6-settings #xj6-appr{visibility:hidden!important}',
     // trapezoid legend toggle (V0.7.1)
-    '#toggle{width:132px!important;min-width:132px!important;height:52px!important;min-height:0!important;padding:0 0 10px!important;line-height:30px!important;font-size:24px!important;color:#bfe6ff!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:'+TOGGLE_BG+' no-repeat center/100% 100%!important;text-shadow:0 0 6px rgba(63,182,255,.9)}',
+    '#toggle{width:112px!important;min-width:112px!important;height:34px!important;min-height:0!important;padding:0 0 6px!important;line-height:22px!important;font-size:20px!important;color:#bfe6ff!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:'+TOGGLE_BG+' no-repeat center/100% 100%!important;text-shadow:0 0 6px rgba(63,182,255,.9)}',
     // attribution collapsed
     '.maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show) .maplibregl-ctrl-attrib-inner{display:none}',
     // approach panel buttons
