@@ -1,6 +1,4 @@
 (()=>{'use strict';const $=id=>document.getElementById(id);const defaults={name:'Yamaha XJ6',fuel:5,tank:17.3,reserve:3,alerts:'all'};let cfg={...defaults};try{const s=JSON.parse(localStorage.getItem('xj6-pwa-config')||'null');if(s&&typeof s==='object')cfg={...cfg,...s}}catch(e){}let open=true,timer=null,map=null,last=null,marker=null,pinEl=null;const status=s=>$('status').textContent=s;function bar(v){open=v;$('weather').hidden=!v;$('top').classList.toggle('expanded',v);$('toggle').textContent=v?'⌃':'⌄';$('bike').style.opacity=v?'1':'.2';clearTimeout(timer);if(v)timer=setTimeout(()=>bar(false),5000)}$('toggle').addEventListener('click',()=>bar(!open));$('bike').addEventListener('click',()=>{$('settings').hidden=false;$('name').value=cfg.name;$('fuel').value=cfg.fuel;$('tank').value=cfg.tank;$('reserve').value=cfg.reserve;$('alerts').value=cfg.alerts;calc()});$('close').addEventListener('click',()=>{$('settings').hidden=true});function calc(){const f=Number($('fuel').value),t=Number($('tank').value),r=Number($('reserve').value);$('range').textContent=Number.isFinite(f)&&f>0&&Number.isFinite(t)&&Number.isFinite(r)&&r<t?'Bezpieczny zasięg: '+Math.round((t-r)/f*100)+' km':'Sprawdź wartości paliwa'}['fuel','tank','reserve'].forEach(k=>$(k).addEventListener('input',calc));$('save').addEventListener('click',()=>{const n=$('name').value.trim(),f=Number($('fuel').value),t=Number($('tank').value),r=Number($('reserve').value);if(!n||!Number.isFinite(f)||f<.5||f>30||!Number.isFinite(t)||t<1||t>80||!Number.isFinite(r)||r<0||r>=t){alert('Sprawdź nazwę i dane paliwa.');return}cfg={name:n,fuel:f,tank:t,reserve:r,alerts:$('alerts').value};try{localStorage.setItem('xj6-pwa-config',JSON.stringify(cfg))}catch(e){alert('Przeglądarka zablokowała zapis ustawień.')}$('bike').textContent=cfg.name;$('settings').hidden=true});$('bike').textContent=cfg.name;bar(true);
-  // V0.5.7: GPS coordinates box moved right so the + / - zoom buttons in the bottom-left corner do not cover it
-  try{$('status').style.marginLeft='48px'}catch(e){}
   // ---- 3D terrain settings (V0.2) ----
   const DEM_URL='https://tiles.mapterhorn.com/tilejson.json';
   const PITCH_3D=60,ZOOM_FOLLOW=14,EXAGGERATION=1.3;
@@ -74,7 +72,7 @@
     const gpsAltOk=Number.isFinite(a)&&!(Number.isFinite(aAcc)&&aAcc>50);
     if(gpsAltOk)$('alt').textContent=Math.round(a)+' m (GPS)';else showTerrainAltitude(p.coords);
     status('GPS: '+p.coords.latitude.toFixed(5)+', '+p.coords.longitude.toFixed(5)+' • ±'+Math.round(p.coords.accuracy)+' m');
-    routeProgress(p.coords);
+    routeProgress(p.coords);updateTemperature(p.coords);
     if(!map)return;ensureMarker();const point=[p.coords.longitude,p.coords.latitude];
     const hasHeading=Number.isFinite(p.coords.heading)&&Number.isFinite(p.coords.speed)&&p.coords.speed>1;
     if(marker){marker.setLngLat(point);if(!marker._map)marker.addTo(map);pinEl.classList.toggle('no-heading',!hasHeading);if(hasHeading)marker.setRotation(p.coords.heading)}
@@ -204,6 +202,7 @@
   window.XJ6_route={parseGpx,buildRoute,elevStats,gradientExpr,importGpxText,get route(){return route},get idx(){return routeIdx}}; // exposed for testing
   // ---- Route planner (V0.5.0; V0.5.2: Photon search with suggestions and local bias, parallel requests, profile fallback chain;
   //      V0.5.3: 60 s request limit; V0.5.4: sequential requests with retry, live seconds counter, result summary instead of a stale message, curve score in the profile panel;
+  //      V0.5.8: tapping Kręta / Najszybsza / Ekonomiczna starts the calculation (no separate button), place name for a destination tapped on the map;
   //      V0.5.7: whole curvy calculation limited to 100 s, single fallback (moped, 1 variant), reason of a fallback shown in the profile panel;
   //      V0.5.6: all calculated curvy variants listed in the planner, the rider picks one (others shown grey on the map);
   //      V0.5.5: 180 s request limit, stage name in error messages, fewer variants for long routes, curvy route still calculated when the reference route fails) ----
@@ -351,21 +350,19 @@
     const pick=el('button',BTN_CSS,'📍 Wskaż cel na mapie');pick.type='button';pick.id='xj6-plan-pick';
     const dest=el('div','margin:6px 0;opacity:.9','Cel: nie wybrano');dest.id='xj6-plan-dest';
     const modes=el('div','margin:4px 0');modes.id='xj6-plan-modes';
-    for(const m of ['curvy','fast','eco']){const b=el('button',BTN_CSS,MODE_NAMES[m]);b.type='button';b.dataset.mode=m;b.addEventListener('click',()=>{planMode=m;try{localStorage.setItem(MODE_KEY,m)}catch(e){}paintModes()});modes.append(b)}
-    const calcBtn=el('button',BTN_CSS+';background:#d9a520;color:#102922;width:100%','Wyznacz trasę');calcBtn.type='button';calcBtn.id='xj6-plan-go';
+    for(const m of ['curvy','fast','eco']){const b=el('button',BTN_CSS,MODE_NAMES[m]);b.type='button';b.dataset.mode=m;b.addEventListener('click',()=>{if(planBusy){planMsg('Poczekaj – trwa liczenie trasy');return}planMode=m;try{localStorage.setItem(MODE_KEY,m)}catch(e){}paintModes();if(planDest)runPlan();else planMsg('Najpierw wybierz cel')});modes.append(b)}
     const msg=el('div','margin-top:6px;font-size:13px;opacity:.9','');msg.id='xj6-plan-msg';
     const credit=el('div','margin-top:6px;font-size:11px;opacity:.7','Trasy: BRouter (brouter.de) • Wyszukiwanie: Photon (komoot) • © OpenStreetMap');
-    planPanel.append(head,row,results,pick,dest,modes,calcBtn,msg,credit);
+    planPanel.append(head,row,results,pick,dest,modes,msg,credit); // V0.5.8: no separate 'Wyznacz trasę' button, the mode buttons start the calculation
     let searchSeq=0,typeTimer=null;
     const doSearch=async()=>{const t=q.value.trim();clearTimeout(typeTimer);if(!t){results.textContent='';return}const my=++searchSeq;results.textContent='Szukam…';
       try{const list=await geocode(t);if(my!==searchSeq)return;results.textContent='';if(!list.length){results.textContent='Nic nie znaleziono';return}
-        for(const it of list){const b=el('button',BTN_CSS+';display:block;width:100%;text-align:left;font-weight:400;background:#1f3a32',it.name);b.type='button';b.addEventListener('click',()=>{setDest([it.lon,it.lat],it.short);results.textContent='';q.value=it.short});results.append(b)}}
+        for(const it of list){const b=el('button',BTN_CSS+';display:block;width:100%;text-align:left;font-weight:400;background:#1f3a32',it.name);b.type='button';b.addEventListener('click',()=>{setDest([it.lon,it.lat],it.short);results.textContent='';q.value=it.short;planMsg('Wybierz rodzaj trasy: Kręta, Najszybsza lub Ekonomiczna')});results.append(b)}}
       catch(e){if(my!==searchSeq||(e&&e.name==='AbortError'))return;results.textContent='Wyszukiwanie niedostępne: '+e.message}};
     go.addEventListener('click',doSearch);q.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();doSearch()}});
     // suggestions while typing (after a short pause, from 3 letters)
     q.addEventListener('input',()=>{clearTimeout(typeTimer);if(q.value.trim().length<SUGGEST_MIN_CHARS){searchSeq++;results.textContent='';return}typeTimer=setTimeout(doSearch,SUGGEST_DELAY_MS)});
     pick.addEventListener('click',()=>{pickOnMap=true;planPanel.hidden=true;status('Dotknij mapy w miejscu celu')});
-    calcBtn.addEventListener('click',runPlan);
     const host=(map&&map.getContainer&&map.getContainer().parentElement)||document.body;host.append(planPanel);paintModes();return planPanel}
   function paintModes(){if(!planPanel)return;for(const b of planPanel.querySelectorAll('#xj6-plan-modes button')){const on=b.dataset.mode===planMode;b.style.background=on?'#75b6a0':'#2c4a40';b.style.color=on?'#102922':'#fff'}}
   function setDest(lonlat,name){planDest={lonlat,name:name||(lonlat[1].toFixed(4)+', '+lonlat[0].toFixed(4))};const d=document.getElementById('xj6-plan-dest');if(d)d.textContent='Cel: '+planDest.name}
@@ -402,7 +399,11 @@
   window.XJ6_choices={showOption,renderChoices}; // exposed for testing
   function addPlanButton(){if(btnPlan||!btnGpx)return;btnPlan=document.createElement('button');btnPlan.type='button';btnPlan.className=btnGpx.className;btnPlan.textContent='➤';btnPlan.title='Wyznacz trasę';btnPlan.setAttribute('aria-label','Wyznacz trasę');
     btnPlan.addEventListener('click',()=>{buildPlanner();showPlanner(planPanel.hidden)});btnGpx.before(btnPlan)}
-  function onMapClickForPlan(e){if(!pickOnMap||!e||!e.lngLat)return;pickOnMap=false;setDest([e.lngLat.lng,e.lngLat.lat]);showPlanner(true);planMsg('Cel wybrany – wybierz rodzaj trasy i naciśnij Wyznacz')}
+  function onMapClickForPlan(e){if(!pickOnMap||!e||!e.lngLat)return;pickOnMap=false;const ll=[e.lngLat.lng,e.lngLat.lat];setDest(ll);showPlanner(true);planMsg('Cel wybrany – wybierz rodzaj trasy: Kręta, Najszybsza lub Ekonomiczna');
+    // V0.5.8: place name instead of coordinates (Photon reverse search); coordinates stay if it fails
+    reverseName(ll).then(n=>{if(n&&planDest&&planDest.lonlat===ll){setDest(ll,n);const q=document.getElementById('xj6-plan-q');if(q)q.value=n}}).catch(()=>{})}
+  async function reverseName(ll){const r=await fetch(PHOTON.replace('/api/','/reverse')+'?lon='+ll[0].toFixed(5)+'&lat='+ll[1].toFixed(5)+'&lang=default&limit=1');if(!r.ok)return null;
+    const j=await r.json();const p=j&&j.features&&j.features[0]&&j.features[0].properties;if(!p)return null;return p.city||p.name||p.locality||p.district||p.county||null}
   addPlanButton();
   window.XJ6_plan={resetProfile(){curvyProfileId=null},curvature,planRoute,geocode,setDest,runPlan,CURVY_PROFILE,get mode(){return planMode},set mode(m){planMode=m}}; // exposed for testing
   // ---- Precipitation radar (V0.3.1 legend colors, V0.3.4: 50% more transparent, V0.3.5: below roads/buildings/names) ----
@@ -465,8 +466,25 @@
   document.addEventListener&&document.addEventListener('visibilitychange',()=>{if(!document.hidden&&radarOn)refreshRadar()});
   if(!radarOn)$('radarTime').textContent='Radar: wyłączony';
   if(navigator.geolocation)navigator.geolocation.watchPosition(setFix,e=>status('GPS: '+e.message),{enableHighAccuracy:true,maximumAge:3000,timeout:15000});else status('GPS niedostępny');
+  function placeZoomButtons(){try{const box=map.getContainer().querySelector('.maplibregl-ctrl-bottom-left');if(!box)return;
+    const st=$('status');const r=st&&st.getBoundingClientRect?st.getBoundingClientRect():null;const mr=map.getContainer().getBoundingClientRect();
+    // just above the GPS box; fallback 110 px when the position cannot be measured
+    const bottom=r&&r.height?Math.max(0,Math.round(mr.bottom-r.top)+6):110;box.style.bottom=bottom+'px'}catch(e){}}
+  // ---- Temperature at the current position (V0.5.8) ----
+  // Open-Meteo (free, no key): current 2 m air temperature; refreshed every 10 min or after moving more than 5 km
+  const TEMP_URL='https://api.open-meteo.com/v1/forecast',TEMP_REFRESH_MS=600000,TEMP_MOVE_M=5000;
+  let tempEl=null,tempLast=null,tempBusy=false;
+  function updateTemperature(c,force){if(tempBusy||!c)return;const here=[c.longitude,c.latitude],now=Date.now();
+    if(!force&&tempLast&&now-tempLast.t<TEMP_REFRESH_MS&&hav(here,tempLast.p)<TEMP_MOVE_M)return;
+    if(!tempEl)tempEl=valueElFor('Temperatura');if(!tempEl)return;tempBusy=true;
+    fetch(TEMP_URL+'?latitude='+c.latitude.toFixed(3)+'&longitude='+c.longitude.toFixed(3)+'&current=temperature_2m')
+      .then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
+      .then(j=>{const v=j&&j.current&&j.current.temperature_2m;if(Number.isFinite(v)){tempEl.textContent=Math.round(v)+'°C';tempLast={t:now,p:here}}})
+      .catch(()=>{tempLast={t:now-TEMP_REFRESH_MS+60000,p:here}}) // try again after 1 min
+      .finally(()=>{tempBusy=false})}
+  window.XJ6_temp={updateTemperature}; // exposed for testing
   function loadMap(){const script=document.createElement('script');script.src='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.js';script.onload=()=>{const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.css';document.head.append(css);try{
-    map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{customAttribution:'Teren © Mapterhorn | Trasy: BRouter | Wyszukiwanie: Photon'}});
+    map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{compact:true,customAttribution:'Teren © Mapterhorn | Trasy: BRouter | Wyszukiwanie: Photon'}});
     ensureMarker();
     map.on('load',()=>{$('fallback').style.display='none';tidyStyle();addTerrain();startRadar();if(route)drawRouteOnMap(false)});
     map.on('click',onMapClickForPlan);
@@ -475,6 +493,8 @@
       if(e&&e.sourceId==='xj6-radar')return; // a missing radar tile must not hide the map
       if(!map.loaded())$('fallback').style.display='grid'});
     map.on('dragstart',()=>{if(follow)setFollow(false)});
-    map.addControl(new maplibregl.NavigationControl({showCompass:false}),'bottom-left')
+    map.addControl(new maplibregl.NavigationControl({showCompass:false}),'bottom-left');
+    // V0.5.8: + / - buttons lifted above the elevation panel, so they do not cover the GPS coordinates
+    placeZoomButtons();window.addEventListener&&window.addEventListener('resize',placeZoomButtons)
   }catch(e){status('Mapa online niedostępna: '+e.message)}};script.onerror=()=>status('Mapa online zablokowana przez sieć. GPS pozostaje aktywny.');document.head.append(script)}
   loadMap();if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});})();
