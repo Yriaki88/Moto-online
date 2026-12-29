@@ -509,12 +509,20 @@
       if(!resp.ok)throw new Error('radar tile '+resp.status);
       const bmp=await createImageBitmap(await resp.blob());const c=document.createElement('canvas');c.width=bmp.width;c.height=bmp.height;
       const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(bmp,0,0);
-      const img=ctx.getImageData(0,0,c.width,c.height);recolorPixels(img.data);ctx.putImageData(img,0,0);
+      const img=ctx.getImageData(0,0,c.width,c.height);lowBluePixels(img.data); /* V0.6.4: original colours, weakest echoes light blue */ctx.putImageData(img,0,0);
       const blob=await new Promise(res=>c.toBlob(res,'image/png'));return{data:await blob.arrayBuffer()}});
     protocolReady=true}
   // smooth=0 keeps exact table colors so classification stays reliable; snow=1 separates snow
   // V0.6.3: original RainViewer colour scale on the map (Universal Blue, smoothed, snow separated); the 4-class recolouring is only used for the alerts
-  function radarTileUrl(host,path){return host+path+'/256/{z}/{x}/{y}/2/1_1.png'}
+  // V0.6.4: original scale, but the weakest echoes (grey/beige, 5-14 dBZ) are drawn light blue so they do not blend with the map
+  const LOW_BLUE=[[0x9f,0xe6,0xf5],[0x88,0xdd,0xee]];
+  function radarRef(r,g,b){let best=null,bd=Infinity;for(const ref of UB_REF){const d=(ref.r-r)**2+(ref.g-g)**2+(ref.b-b)**2;if(d<bd){bd=d;best=ref}}return bd>2500?null:best}
+  const lowCache=new Map();
+  function lowBluePixels(px){for(let i=0;i<px.length;i+=4){if(px[i+3]<8)continue;const key=(px[i]<<16)|(px[i+1]<<8)|px[i+2];let v=lowCache.get(key);
+      if(v===undefined){const ref=radarRef(px[i],px[i+1],px[i+2]);v=!ref||ref.snow||ref.dbz>=15?0:(ref.dbz<MIN_DBZ?-1:(ref.dbz<10?1:2));lowCache.set(key,v)}
+      if(v===0)continue;if(v<0){px[i+3]=0;continue}const c=LOW_BLUE[v-1];px[i]=c[0];px[i+1]=c[1];px[i+2]=c[2];if(px[i+3]<200)px[i+3]=200}}
+  window.XJ6_lowBlue=lowBluePixels; // exposed for testing
+  function radarTileUrl(host,path){const base=protocolReady?host.replace('https://','xj6radar://'):host;return base+path+'/256/{z}/{x}/{y}/2/1_1.png'}
   function fmtTime(unix){const d=new Date(unix*1000);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
   async function refreshRadar(){if(!map||!radarOn)return;try{
     const r=await fetch(RADAR_API,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);
@@ -530,7 +538,7 @@
   // V0.6.2: next download ~45 s after the next 10-minute frame is due (no polling every minute)
   function scheduleRadar(frameSec){clearTimeout(radarTimer);if(!radarOn)return;let ms=frameSec?(frameSec+600+45)*1000-Date.now():RADAR_REFRESH_MS;
     if(!(ms>=60000))ms=60000;if(ms>RADAR_REFRESH_MS+60000)ms=RADAR_REFRESH_MS;radarTimer=setTimeout(()=>{if(!document.hidden)refreshRadar();else scheduleRadar(0)},ms)}
-  function startRadar(){clearTimeout(radarTimer);if(!radarOn)return;refreshRadar();scheduleRadar(0)}
+  function startRadar(){registerRadarProtocol();clearTimeout(radarTimer);if(!radarOn)return;refreshRadar();scheduleRadar(0)}
   function setRadar(v){radarOn=v;try{localStorage.setItem('xj6-pwa-radar',v?'1':'0')}catch(e){}updateRadarButton();
     if(map&&map.getLayer('xj6-radar'))map.setLayoutProperty('xj6-radar','visibility',v?'visible':'none');
     if(v){startRadar()}else{clearTimeout(radarTimer);$('radarTime').textContent='Radar: wyłączony'}}
@@ -544,7 +552,7 @@
       for(const c of [...box.childNodes]){if(rt&&c.contains&&c.contains(rt))continue;const t=(c.textContent||'').trim();if(t==='Opady')continue;c.remove()}
       const grad=(arr,from,to,stepN)=>{const st=[];for(let i=from;i<=to;i+=stepN)st.push('#'+arr[i]);return 'linear-gradient(90deg,'+st.join(',')+')'};
       const lg=document.createElement('span');lg.id='xj6-legend';lg.style.cssText='display:inline-flex;align-items:center;gap:5px;margin-left:6px;font:600 11px system-ui,sans-serif;vertical-align:middle';
-      lg.innerHTML='<span>słabe</span><span style="display:inline-block;width:130px;height:10px;border-radius:5px;border:1px solid rgba(255,255,255,.6);background:'+grad(UB_RAIN,15,75,3)+'"></span><span>ulewa</span>'+
+      lg.innerHTML='<span>słabe</span><span style="display:inline-block;width:130px;height:10px;border-radius:5px;border:1px solid rgba(255,255,255,.6);background:linear-gradient(90deg,#9fe6f5,'+grad(UB_RAIN,25,75,3).slice(22)+'"></span><span>ulewa</span>'+
         '<span style="display:inline-block;width:44px;height:10px;border-radius:5px;border:1px solid rgba(255,255,255,.6);margin-left:6px;background:'+grad(UB_SNOW,15,60,5)+'"></span><span>śnieg</span>';
       const lab=[...box.childNodes].find(c=>(c.textContent||'').trim()==='Opady');if(lab&&lab.after)lab.after(lg);else box.prepend(lg)}catch(e){}}
   radarLegend();
@@ -744,8 +752,8 @@
     if(map.getLayer('xj6-sat'))map.setLayoutProperty('xj6-sat','visibility',v?'visible':'none');
     if(map.getLayer('xj6-sat')&&map.getLayer('xj6-radar'))map.moveLayer('xj6-sat','xj6-radar'); // keep the radar above the photo
     if(map.getLayer('xj6-radar'))map.setPaintProperty('xj6-radar','raster-opacity',v?RADAR_SAT_OPACITY:RADAR_OPACITY);
-    // V0.6.3: 3D buildings hidden on the satellite photo (they jumped in height while photo tiles reloaded on the 3D terrain)
-    for(const l of map.getStyle().layers||[])if(l.type==='fill-extrusion')map.setLayoutProperty(l.id,'visibility',v?'none':'visible')}catch(e){status('Satelita niedostępny: '+e.message)}}
+    // V0.6.4: 3D buildings stay visible on every map (map and satellite)
+    for(const l of map.getStyle().layers||[])if(l.type==='fill-extrusion')map.setLayoutProperty(l.id,'visibility','visible')}catch(e){status('Satelita niedostępny: '+e.message)}}
   // ---- 6) Wind: grid of arrows on the visible map (Open-Meteo, several points in one request) ----
   let windOn=false,windMarkers=[],windKey='',windTimer=null;
   const WIND_ICON='<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="display:block;margin:auto"><path d="M3 8h10.5a3 3 0 1 0-3-3"/><path d="M3 12h16a3 3 0 1 1-3 3"/><path d="M3 16h7.5a2.5 2.5 0 1 1-2.5 2.5"/></svg>';
