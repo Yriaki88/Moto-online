@@ -515,12 +515,12 @@
   // smooth=0 keeps exact table colors so classification stays reliable; snow=1 separates snow
   // V0.6.3: original RainViewer colour scale on the map (Universal Blue, smoothed, snow separated); the 4-class recolouring is only used for the alerts
   // V0.6.4: original scale, but the weakest echoes (grey/beige, 5-14 dBZ) are drawn light blue so they do not blend with the map
-  const LOW_BLUE=[[0x9f,0xe6,0xf5],[0x88,0xdd,0xee]];
+  const LOW_BLUE=[[0x1e,0x5a,0xc8],[0x2a,0x78,0xe0]]; // V0.6.5: dark blue for the weakest echoes, easy to see on the map
   function radarRef(r,g,b){let best=null,bd=Infinity;for(const ref of UB_REF){const d=(ref.r-r)**2+(ref.g-g)**2+(ref.b-b)**2;if(d<bd){bd=d;best=ref}}return bd>2500?null:best}
   const lowCache=new Map();
   function lowBluePixels(px){for(let i=0;i<px.length;i+=4){if(px[i+3]<8)continue;const key=(px[i]<<16)|(px[i+1]<<8)|px[i+2];let v=lowCache.get(key);
       if(v===undefined){const ref=radarRef(px[i],px[i+1],px[i+2]);v=!ref||ref.snow||ref.dbz>=15?0:(ref.dbz<MIN_DBZ?-1:(ref.dbz<10?1:2));lowCache.set(key,v)}
-      if(v===0)continue;if(v<0){px[i+3]=0;continue}const c=LOW_BLUE[v-1];px[i]=c[0];px[i+1]=c[1];px[i+2]=c[2];if(px[i+3]<200)px[i+3]=200}}
+      if(v===0)continue;if(v<0){px[i+3]=0;continue}const c=LOW_BLUE[v-1];px[i]=c[0];px[i+1]=c[1];px[i+2]=c[2];if(px[i+3]<230)px[i+3]=230}}
   window.XJ6_lowBlue=lowBluePixels; // exposed for testing
   function radarTileUrl(host,path){const base=protocolReady?host.replace('https://','xj6radar://'):host;return base+path+'/256/{z}/{x}/{y}/2/1_1.png'}
   function fmtTime(unix){const d=new Date(unix*1000);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
@@ -552,7 +552,7 @@
       for(const c of [...box.childNodes]){if(rt&&c.contains&&c.contains(rt))continue;const t=(c.textContent||'').trim();if(t==='Opady')continue;c.remove()}
       const grad=(arr,from,to,stepN)=>{const st=[];for(let i=from;i<=to;i+=stepN)st.push('#'+arr[i]);return 'linear-gradient(90deg,'+st.join(',')+')'};
       const lg=document.createElement('span');lg.id='xj6-legend';lg.style.cssText='display:inline-flex;align-items:center;gap:5px;margin-left:6px;font:600 11px system-ui,sans-serif;vertical-align:middle';
-      lg.innerHTML='<span>słabe</span><span style="display:inline-block;width:130px;height:10px;border-radius:5px;border:1px solid rgba(255,255,255,.6);background:linear-gradient(90deg,#9fe6f5,'+grad(UB_RAIN,25,75,3).slice(22)+'"></span><span>ulewa</span>'+
+      lg.innerHTML='<span>słabe</span><span style="display:inline-block;width:130px;height:10px;border-radius:5px;border:1px solid rgba(255,255,255,.6);background:linear-gradient(90deg,#1e5ac8,#2a78e0,'+grad(UB_RAIN,25,75,3).slice(22)+'"></span><span>ulewa</span>'+
         '<span style="display:inline-block;width:44px;height:10px;border-radius:5px;border:1px solid rgba(255,255,255,.6);margin-left:6px;background:'+grad(UB_SNOW,15,60,5)+'"></span><span>śnieg</span>';
       const lab=[...box.childNodes].find(c=>(c.textContent||'').trim()==='Opady');if(lab&&lab.after)lab.after(lg);else box.prepend(lg)}catch(e){}}
   radarLegend();
