@@ -83,13 +83,13 @@
   async function terrainAltitude(lat,lon){const t=demTileFor(lat,lon);const ctx=await loadDemTile(t.x,t.y);const p=ctx.getImageData(t.px,t.py,1,1).data;return terrariumToMeters(p[0],p[1],p[2])}
   // Called when GPS gives no usable altitude; throttled to one lookup per 5 s
   function showTerrainAltitude(c){const now=Date.now();if(demBusy||(demLast&&now-demLast.t<5000))return;demBusy=true;
-    terrainAltitude(c.latitude,c.longitude).then(m=>{demLast={t:now};if(Number.isFinite(m)&&last===c)$('alt').textContent=Math.round(m)+' m (teren)'})
+    terrainAltitude(c.latitude,c.longitude).then(m=>{demLast={t:now};if(Number.isFinite(m)&&last===c)setAlt(m,'teren')})
     .catch(()=>{demLast={t:now};$('alt').textContent='Brak danych'}).finally(()=>{demBusy=false})}
   // Position marker: blue dot, arrow shown only when GPS provides a heading
   function ensureMarker(){if(marker||!map||typeof maplibregl==='undefined')return;pinEl=document.createElement('div');pinEl.className='gps-pin no-heading';pinEl.setAttribute('aria-label','Aktualna pozycja');pinEl.innerHTML='<div class="arrow"></div><div class="core"></div>';marker=new maplibregl.Marker({element:pinEl,anchor:'center',rotationAlignment:'map',pitchAlignment:'map'}).setLngLat(last?[last.longitude,last.latitude]:[0,0]);if(last)marker.addTo(map)}
   function setFix(p){last=p.coords;const a=p.coords.altitude,aAcc=p.coords.altitudeAccuracy;
     const gpsAltOk=Number.isFinite(a)&&!(Number.isFinite(aAcc)&&aAcc>50);
-    if(gpsAltOk)$('alt').textContent=Math.round(a)+' m (GPS)';else showTerrainAltitude(p.coords);
+    if(gpsAltOk)setAlt(a,'GPS');else showTerrainAltitude(p.coords);
     status('GPS: '+p.coords.latitude.toFixed(5)+', '+p.coords.longitude.toFixed(5)+' • ±'+Math.round(p.coords.accuracy)+' m');
     routeProgress(p.coords);updateTemperature(p.coords);onFix();
     if(!map)return;ensureMarker();const point=[p.coords.longitude,p.coords.latitude];
@@ -180,35 +180,57 @@
     // router time (BRouter) scaled to the remaining part; GPX routes keep the 60 km/h assumption
     if(timeEl)timeEl.textContent=fmtDur(route.duration&&route.total>0?route.duration*left/route.total:left/(ROUTE_AVG_KMH/3.6))}
   // Elevation profile drawn into the existing placeholder (full route; white line = current position)
+  // V0.7.0: look of the design - transparent frame, height scale with grid lines, gradient line + soft fill,
+  // start ring, finish flag and a "Profil trasy / Min / Max" block on the right
+  const PROF_H=74,PROF_L=46,PROF_RW=124;
+  function niceStep(span){for(const s of [10,20,25,50,100,200,250,500,1000,2000])if(span/s<=3)return s;return 5000}
   function drawProfile(){ensurePanels();if(!profileHost)return;
-    if(!route){if(profileCanvas){profileCanvas.remove();profileCanvas=null}if(profileInfo){profileInfo.remove();profileInfo=null}for(const k of ['background','borderRadius','padding','color'])profileHost.style[k]='';profileHost.textContent=profileOrig;return}
-    if(!profileCanvas){profileHost.textContent='';profileHost.style.background='rgba(16,41,34,.72)';profileHost.style.borderRadius='10px';profileHost.style.padding='4px 8px';profileHost.style.color='#fff';
-      profileInfo=document.createElement('div');profileInfo.style.cssText='font-size:13px;line-height:18px;font-weight:600;color:#fff';
-      profileCanvas=document.createElement('canvas');profileCanvas.id='xj6-profile';profileCanvas.style.cssText='display:block;width:100%;height:64px;pointer-events:auto;touch-action:none';profileHost.style.pointerEvents='auto';profileHost.append(profileInfo,profileCanvas);
+    if(!route){if(profileCanvas){profileCanvas.remove();profileCanvas=null}if(profileInfo){profileInfo.remove();profileInfo=null}for(const k of ['background','borderRadius','padding','color','borderTop'])profileHost.style[k]='';profileHost.classList.remove('xj6-prof-on');profileHost.textContent=profileOrig;profZoomFix();return}
+    if(!profileCanvas){profileHost.textContent='';profileHost.classList.add('xj6-prof-on');profileHost.style.background='linear-gradient(rgba(6,14,24,0),rgba(6,14,24,.45) 35%,rgba(6,14,24,.6))';profileHost.style.borderRadius='0';profileHost.style.padding='2px 12px 4px';profileHost.style.color='#fff';
+      profileInfo=document.createElement('div');profileInfo.id='xj6-prof-info';profileInfo.style.cssText='font-size:12px;line-height:16px;font-weight:600;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.9);white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+      profileCanvas=document.createElement('canvas');profileCanvas.id='xj6-profile';profileCanvas.style.cssText='display:block;width:100%;height:'+PROF_H+'px;pointer-events:auto;touch-action:none';profileHost.style.pointerEvents='auto';profileHost.append(profileInfo,profileCanvas);
       hookProfile(profileCanvas)}
-    profileInfo.textContent=(route.name?route.name+' • ':'')+fmtKm(route.total)+' • ↑ '+(route.ascent||0)+' m • '+(Number.isFinite(route.min)?Math.round(route.min)+'–'+Math.round(route.max)+' m n.p.m.':'brak wysokości')+(route.info?' • '+route.info:'');
-    const W=Math.max(200,Math.round(profileCanvas.clientWidth||profileHost.clientWidth||600)),H=64,dpr=(typeof window!=='undefined'&&window.devicePixelRatio)||1;
+    profileInfo.textContent=(route.name?route.name+' • ':'')+fmtKm(route.total)+' • ↑ '+(route.ascent||0)+' m'+(route.info?' • '+route.info:'');
+    const W=Math.max(260,Math.round(profileCanvas.clientWidth||profileHost.clientWidth||600)),H=PROF_H,dpr=(typeof window!=='undefined'&&window.devicePixelRatio)||1;
     profileCanvas.width=W*dpr;profileCanvas.height=H*dpr;const ctx=profileCanvas.getContext&&profileCanvas.getContext('2d');if(!ctx||!Number.isFinite(route.min))return;
-    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);const pad=4,span=Math.max(1,route.max-route.min);
-    const L=44,PW=W-L-14; // V0.6.0: left margin for the height scale, right margin for the finish flag
-    const X=i=>L+(route.total>0?route.cum[i]/route.total*PW:0),Y=e=>H-pad-(e-route.min)/span*(H-2*pad);profGeo={L,PW,W};
-    const step=Math.max(1,Math.floor(route.pts.length/W));const grad=ctx.createLinearGradient(0,0,W,0);let lastG=-1;
-    ctx.beginPath();ctx.moveTo(L,H);
-    for(let i=0;i<route.pts.length;i+=step){const x=X(i);ctx.lineTo(x,Y(route.pts[i][2]));const g=x/W;if(g>lastG&&g<=1){grad.addColorStop(g,elevColor(elevT(route,route.pts[i][2])));lastG=g}}
-    const n=route.pts.length-1;ctx.lineTo(L+PW,Y(route.pts[n][2]));ctx.lineTo(L+PW,H);ctx.closePath();
-    if(lastG<1)grad.addColorStop(1,elevColor(elevT(route,route.pts[n][2])));ctx.fillStyle=grad;ctx.fill();
-    if(routeIdx>=0){const x=X(routeIdx);ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
-    // V0.6.0: scale (max / min), start circle, finish flag, current position dot, end of fuel range
-    ctx.fillStyle='#fff';ctx.font='600 10px system-ui,sans-serif';ctx.textBaseline='top';ctx.fillText(Math.round(route.max)+' m',2,1);ctx.textBaseline='bottom';ctx.fillText(Math.round(route.min)+' m',2,H-1);
-    ctx.strokeStyle='rgba(255,255,255,.25)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(L,Y(route.max)+.5);ctx.lineTo(L+PW,Y(route.max)+.5);ctx.moveTo(L,Y(route.min)-.5);ctx.lineTo(L+PW,Y(route.min)-.5);ctx.stroke();
-    ctx.fillStyle='#fff';ctx.strokeStyle='#102922';ctx.lineWidth=2;ctx.beginPath();ctx.arc(X(0),Y(route.pts[0][2]),4,0,7);ctx.fill();ctx.stroke();
-    ctx.font='14px system-ui';ctx.textBaseline='bottom';ctx.fillText('🏁',L+PW-2,Math.max(16,Y(route.pts[n][2])));
-    if(routeIdx>=0){ctx.fillStyle='#4fc3ff';ctx.beginPath();ctx.arc(X(routeIdx),Y(route.pts[routeIdx][2]),5,0,7);ctx.fill();ctx.strokeStyle='#fff';ctx.stroke()}
-    if(pickIdx>=0&&pickIdx<route.pts.length){const x=X(pickIdx),y=Y(route.pts[pickIdx][2]);ctx.strokeStyle='#ffd83d';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();
+    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+    const st=niceStep(Math.max(1,route.max-route.min)),lo=Math.floor(route.min/st)*st,hi=Math.max(lo+st,Math.ceil(route.max/st)*st),span=hi-lo;
+    const L=PROF_L,PW=W-L-PROF_RW-18,top=8,bot=H-8; // right side: finish flag + Min / Max block
+    const X=i=>L+(route.total>0?route.cum[i]/route.total*PW:0),Y=e=>bot-(e-lo)/span*(bot-top);profGeo={L,PW,W};
+    // height scale with light grid lines
+    ctx.font='600 11px system-ui,sans-serif';ctx.textBaseline='middle';ctx.lineWidth=1;
+    for(let v=lo;v<=hi+0.1;v+=st){const y=Math.round(Y(v))+.5;ctx.strokeStyle='rgba(255,255,255,.22)';ctx.beginPath();ctx.moveTo(L,y);ctx.lineTo(L+PW,y);ctx.stroke();
+      ctx.fillStyle='#fff';ctx.shadowColor='rgba(0,0,0,.9)';ctx.shadowBlur=3;const t=v+' m';ctx.fillText(t,L-6-(ctx.measureText?ctx.measureText(t).width:28),y);ctx.shadowBlur=0}
+    const step=Math.max(1,Math.floor(route.pts.length/PW));const grad=ctx.createLinearGradient(L,0,L+PW,0);let lastG=-1;const n=route.pts.length-1;
+    const pts=[];for(let i=0;i<route.pts.length;i+=step)pts.push(i);if(pts[pts.length-1]!==n)pts.push(n);
+    for(const i of pts){const g=(X(i)-L)/PW;if(g>lastG&&g<=1){grad.addColorStop(Math.max(0,g),elevColor(elevT(route,route.pts[i][2])));lastG=g}}
+    if(lastG<1)grad.addColorStop(1,elevColor(elevT(route,route.pts[n][2])));
+    // soft fill under the line
+    ctx.beginPath();ctx.moveTo(L,bot);for(const i of pts)ctx.lineTo(X(i),Y(route.pts[i][2]));ctx.lineTo(L+PW,bot);ctx.closePath();
+    ctx.globalAlpha=0.45;ctx.fillStyle=grad;ctx.fill();ctx.globalAlpha=1;
+    // gradient line on top
+    ctx.beginPath();pts.forEach((i,k)=>{const x=X(i),y=Y(route.pts[i][2]);if(k)ctx.lineTo(x,y);else ctx.moveTo(x,y)});
+    ctx.strokeStyle=grad;ctx.lineWidth=3;ctx.lineJoin='round';ctx.shadowColor='rgba(0,0,0,.6)';ctx.shadowBlur=3;ctx.stroke();ctx.shadowBlur=0;
+    // start ring and finish ring + flag
+    const ring=(x,y)=>{ctx.beginPath();ctx.arc(x,y,5,0,7);ctx.fillStyle='#102922';ctx.fill();ctx.lineWidth=2.5;ctx.strokeStyle='#fff';ctx.stroke()};
+    ring(X(0),Y(route.pts[0][2]));ring(X(n),Y(route.pts[n][2]));
+    ctx.font='16px system-ui';ctx.textBaseline='bottom';ctx.fillStyle='#fff';ctx.fillText('🏁',X(n)+2,Math.max(18,Y(route.pts[n][2])-2));
+    // current position
+    if(routeIdx>=0){const x=X(routeIdx);ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x,top-4);ctx.lineTo(x,bot);ctx.stroke();
+      ctx.beginPath();ctx.arc(x,Y(route.pts[routeIdx][2]),6,0,7);ctx.fillStyle='#4fc3ff';ctx.fill();ctx.lineWidth=2.5;ctx.strokeStyle='#fff';ctx.stroke()}
+    // point chosen on the profile (V0.6.3)
+    if(pickIdx>=0&&pickIdx<route.pts.length){const x=X(pickIdx),y=Y(route.pts[pickIdx][2]);ctx.strokeStyle='#ffd83d';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,top-4);ctx.lineTo(x,bot);ctx.stroke();
       ctx.fillStyle='#ffd83d';ctx.beginPath();ctx.arc(x,y,5,0,7);ctx.fill();ctx.strokeStyle='#102922';ctx.stroke();
       const lab=fmtKm(route.cum[pickIdx])+' • '+(Number.isFinite(route.pts[pickIdx][2])?Math.round(route.pts[pickIdx][2])+' m':'');ctx.font='700 11px system-ui,sans-serif';ctx.textBaseline='top';
-      const tw=ctx.measureText?ctx.measureText(lab).width:60;const tx=Math.min(Math.max(L,x+6),L+PW-tw);ctx.fillStyle='rgba(16,41,34,.85)';ctx.fillRect(tx-2,H-16,tw+4,14);ctx.fillStyle='#ffd83d';ctx.fillText(lab,tx,H-15)}
-    if(fuelLimitIdx>0){const x=X(fuelLimitIdx);ctx.strokeStyle='#ff6b5a';ctx.setLineDash&&ctx.setLineDash([4,3]);ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();ctx.setLineDash&&ctx.setLineDash([]);ctx.fillStyle='#ff6b5a';ctx.font='12px system-ui';ctx.textBaseline='top';ctx.fillText('⛽',x+2,1)}}
+      const tw=ctx.measureText?ctx.measureText(lab).width:60;const tx=Math.min(Math.max(L,x+6),L+PW-tw);ctx.fillStyle='rgba(8,18,32,.85)';ctx.fillRect(tx-2,0,tw+4,14);ctx.fillStyle='#ffd83d';ctx.fillText(lab,tx,1)}
+    // end of the safe fuel range
+    if(fuelLimitIdx>0){const x=X(fuelLimitIdx);ctx.strokeStyle='#ff6b5a';ctx.setLineDash&&ctx.setLineDash([4,3]);ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,top-4);ctx.lineTo(x,bot);ctx.stroke();ctx.setLineDash&&ctx.setLineDash([]);ctx.fillStyle='#ff6b5a';ctx.font='12px system-ui';ctx.textBaseline='top';ctx.fillText('⛽',x+2,0)}
+    // "Profil trasy" block on the right
+    const bx=W-PROF_RW+4;ctx.fillStyle='#fff';ctx.shadowColor='rgba(0,0,0,.9)';ctx.shadowBlur=3;ctx.textBaseline='top';
+    ctx.font='600 15px system-ui,sans-serif';ctx.fillText('Profil trasy',bx,6);
+    ctx.font='500 13px system-ui,sans-serif';ctx.fillStyle='#dfe8ee';ctx.fillText('Min: '+Math.round(route.min)+' m',bx+6,29);ctx.fillText('Max: '+Math.round(route.max)+' m',bx+6,49);ctx.shadowBlur=0;profZoomFix()}
+  // V0.7.0: + / - / compass follow the height of the profile panel
+  function profZoomFix(){if(map)setTimeout(()=>{try{placeZoomButtons()}catch(e){}},0)}
   // V0.6.3: tap / drag on the elevation profile puts a yellow dot on the route at that place (hidden after 30 s)
   function hookProfile(cv){let down=false;const pick=ev=>{if(!route||!profGeo)return;const r=cv.getBoundingClientRect();const x=ev.clientX-r.left;
       const f=Math.max(0,Math.min(1,(x-profGeo.L)/profGeo.PW)),d=f*route.total;let lo=0,hi=route.cum.length-1;while(lo<hi){const m=(lo+hi)>>1;if(route.cum[m]<d)lo=m+1;else hi=m}
@@ -761,9 +783,9 @@
     wxTick()}
   // V0.6.3: last successful weather download (radar / temperature); orange when older than 15 min
   function hm(t){const d=new Date(t);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
-  function wxTick(){if(!clockBox)return;const now=Date.now(),parts=[];
-    parts.push('Radar '+(wxRadarAt?hm(wxRadarAt):(radarOn?'—':'wył.')));parts.push('Temp. '+(wxTempAt?hm(wxTempAt):'—'));
-    const txt='⟳ '+parts.join(' • ');if(clockBox.textContent!==txt)clockBox.textContent=txt;clockBox.title='Ostatnie odświeżenie pogody';
+  // V0.7.0: one time + "Radar" + refresh icon when radar and temperature were refreshed together (wxText)
+  function wxTick(){if(!clockBox)return;const now=Date.now();
+    const html='<span>'+wxText()+'</span>'+REFRESH_SVG;if(wxHtml!==html){wxHtml=html;clockBox.innerHTML=html}clockBox.title='Ostatnie odświeżenie pogody (radar opadów i temperatura)';
     const old=(wxRadarAt&&now-wxRadarAt>900000)||(wxTempAt&&now-wxTempAt>900000);clockBox.style.background=old?'rgba(200,110,0,.85)':'rgba(16,41,34,.72)'}
   function destFlag(){try{if(destMarker){destMarker.remove();destMarker=null}if(!route||!map||typeof maplibregl==='undefined')return;
     const q=route.pts[route.pts.length-1],name=(route.name||'').split('→').pop().trim();const e=document.createElement('div');
@@ -826,16 +848,13 @@
     document.addEventListener('pointerdown',e=>{if(menuOpen&&!menuPin&&!fly.contains(e.target)&&!menu.contains(e.target))openMenu(false)});
     window.addEventListener('resize',()=>{if(menuOpen)placeMenu()});
     // V0.6.7: column buttons get a common class for dimming during navigation
-    const cls=ref.className;for(const b of document.querySelectorAll('button'))if(b.className===cls||['btn3d','btnFollow','btnRadar'].includes(b.id))b.classList.add('xj6-colbtn');
+    const colEl=$('btn3d')&&$('btn3d').parentElement;for(const b of [...(colEl?colEl.querySelectorAll('button'):[]),...fly.querySelectorAll('button'),menu])b.classList.add('xj6-colbtn'); // V0.7.0: only column / menu buttons
     for(const b of document.querySelectorAll('.xj6-colbtn'))b.addEventListener('pointerdown',undimBriefly);
     dimUpdate();placeColumn();setTimeout(placeColumn,800)}
   function paintToggle(b,on){b.style.opacity=on?'1':'.6';b.style.boxShadow=on?'inset 0 0 0 3px #7dff9a':'';b.setAttribute('aria-pressed',on?'true':'false')}
   // ===== V0.6.9: look of the target design =====
   (function themeCss(){try{const st=document.createElement('style');st.id='xj6-theme';st.textContent=[
     '.xj6-colbtn,#xj6-btn-menu{width:52px!important;height:52px!important;min-width:52px;border-radius:50%!important;background:rgba(8,18,32,.88)!important;color:#fff!important;border:2px solid rgba(70,170,255,.55)!important;box-shadow:0 2px 10px rgba(0,0,0,.45)!important;display:flex;align-items:center;justify-content:center;font-weight:700;padding:0!important}',
-    '#xj6-col .maplibregl-ctrl-group{background:transparent!important;box-shadow:none!important;display:flex;flex-direction:column;gap:8px}',
-    '#xj6-col .maplibregl-ctrl-group button{width:52px!important;height:52px!important;border-radius:50%!important;background-color:rgba(8,18,32,.88)!important;border:2px solid rgba(70,170,255,.55)!important;filter:invert(0)}',
-    '#xj6-col .maplibregl-ctrl-group button .maplibregl-ctrl-icon{filter:invert(1)}',
     '#xj6-nav{background:rgba(8,18,32,.88)!important;border:2px solid #3fb6ff!important;box-shadow:0 0 12px rgba(63,182,255,.55)!important;border-radius:16px!important}',
     '#toggle{background:rgba(8,18,32,.9)!important;color:#7fd0ff!important;border:2px solid #3fb6ff!important;box-shadow:0 0 12px rgba(63,182,255,.6)!important;border-radius:0 0 18px 18px!important;border-top:0!important}',
     '#xj6-gps,#xj6-clock{background:rgba(8,18,32,.8)!important;border:1px solid rgba(70,170,255,.35)}',
@@ -843,13 +862,12 @@
     '#xj6-fly{background:rgba(8,18,32,.6)!important;border:1px solid rgba(70,170,255,.35)}'].join('');document.head.append(st)}catch(e){}})();
   // Info panel (height / temperature / distance / time) found by its labels
   function infoPanel(){const all=document.querySelectorAll('body *');let best=null;for(const e of all){const t=e.textContent||'';if(t.includes('Wysokość')&&t.includes('Czas do celu')&&!e.contains(document.getElementById('btn3d'))&&(!best||best.contains(e)))best=e}return best}
-  // Button column placed just left of the info panel, from its top edge (like the design); zoom + compass join the column
+  // Button column placed just left of the info panel, from its top edge (like the design)
   function placeColumn(){try{const b3=$('btn3d');if(!b3)return;const col=b3.parentElement;if(!col||col===document.body)return;col.id=col.id||'xj6-col';if(col.id!=='xj6-col')col.classList.add('xj6-colwrap');
       const ip=infoPanel();if(ip&&!ip.id)ip.id='xj6-info';const r=ip?ip.getBoundingClientRect():null;if(r&&!r.width&&col.style.top)return; // panel hidden for a moment: keep the last position
-      
       col.style.position='fixed';col.style.display='flex';col.style.flexDirection='column';col.style.alignItems='center';col.style.gap='8px';col.style.bottom='auto';col.style.left='auto';col.style.zIndex='25';
       col.style.top=(r&&r.height?Math.round(r.top):130)+'px';col.style.right=(r&&r.width?Math.round(window.innerWidth-r.left+12):12)+'px';
-      const zg=map&&map.getContainer().querySelector('.maplibregl-ctrl-bottom-left .maplibregl-ctrl-group');if(zg&&zg.parentElement!==col){col.append(zg)}
+      // V0.7.0: zoom + compass are no longer moved into this column (they stay on the left)
       if(fly&&menuOpen)placeMenu()}catch(e){}}
   window.addEventListener('resize',()=>placeColumn());
   // ===== V0.6.8: ☰ menu and free-space layout of the boxes =====
@@ -860,11 +878,12 @@
   function openMenu(v){if(!fly)return;menuOpen=v;fly.style.display=v?'flex':'none';const m=document.getElementById('xj6-btn-menu');if(m)m.setAttribute('aria-expanded',v?'true':'false');
     if(v){placeMenu();armMenuClose()}else clearTimeout(menuTimer)}
   // Navigation box: under an open side panel (planner / places); if there is no room below, to the right of it
-  function layoutBoxes(){if(!navBox)return;const p=[planPanel,poiPanel].find(x=>x&&!x.hidden);let top=44,left=12;
+  function layoutBoxes(){const tf=topFree();for(const q of [planPanel,poiPanel])if(q)q.style.top=tf+'px';if(!navBox)return;const p=[planPanel,poiPanel].find(x=>x&&!x.hidden);let top=tf,left=12; // V0.7.0: below the bike name
     if(p){const r=p.getBoundingClientRect(),h=navBox.offsetHeight||60;if(r.bottom+8+h<window.innerHeight-110)top=Math.round(r.bottom)+8;else{left=Math.round(r.right)+8}}
     navBox.style.top=top+'px';navBox.style.left=left+'px'}
   function watchPanel(p){try{if(p&&typeof ResizeObserver!=='undefined'&&!p._xj6ro){p._xj6ro=new ResizeObserver(()=>layoutBoxes());p._xj6ro.observe(p)}}catch(e){}}
   window.XJ6_v069={placeColumn,infoPanel,voiceStart};
+  window.addEventListener('resize',()=>{try{layoutBoxes()}catch(e){}});
   window.XJ6_v068={openMenu,set pin(v){menuPin=v},get menuOpen(){return menuOpen},layoutBoxes};
   // ===== V0.6.7 =====
   // ---- Buttons half transparent while navigating (route set, planner / POI closed, map follows you); a tap shows them for 6 s ----
@@ -958,10 +977,96 @@
   function windLine(ws,wd){if(!tempEl)return;if(!windLineEl){windLineEl=document.createElement('div');windLineEl.id='xj6-windline';windLineEl.style.cssText='font:600 12px system-ui,sans-serif;white-space:nowrap;opacity:.95';tempEl.after&&tempEl.after(windLineEl)}
     windLineEl.textContent=Number.isFinite(ws)?'Wiatr '+Math.round(ws)+' km/h '+'↓↙←↖↑↗→↘'[Math.round(((wd%360)+360)%360/45)%8]:''}
   window.XJ6_temp={updateTemperature}; // exposed for testing
+  // ===== V0.7.0: interface polish towards the agreed design =====
+  // 1) bike name as a pill, the navigation box always below it
+  // 2) map attribution collapsed; shown for 1 s only when its text changes
+  // 3) zoom + compass back on the left, round and readable (compass with red / white needle)
+  // 4) info panel: icons, transparent cards, values sized to fit next to the icons
+  // 5) compact bike settings window above everything, map buttons and GPS hint hidden while it is open
+  // 6) legend toggle wider than tall with a glow; one weather time when radar and temperature were refreshed together
+  const SVG_ICON={
+    alt:'<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 26 L11 11 L16 18 L20 13 L30 26 Z"/><path d="M9 14.5 L11 11 L13 14"/></svg>',
+    temp:'<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M13 5a3 3 0 0 1 6 0v13.2a6 6 0 1 1-6 0Z"/><circle cx="16" cy="23" r="2.6" fill="currentColor"/><path d="M16 21V11"/></svg>',
+    dist:'<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 22s-5-5.2-5-9a5 5 0 0 1 10 0c0 3.8-5 9-5 9Z"/><circle cx="8" cy="13" r="1.7" fill="currentColor"/><path d="M24 15s-4-4.2-4-7.2a4 4 0 0 1 8 0c0 3-4 7.2-4 7.2Z"/><circle cx="24" cy="8" r="1.4" fill="currentColor"/><path d="M8 27c4 0 6-2 8-5s5-5 8-5" stroke-dasharray="2.5 2.5"/></svg>',
+    time:'<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="16" cy="18" r="10"/><path d="M13 3h6M16 3v5M16 18V12.5M24 9l2-2"/></svg>'};
+  const REFRESH_SVG='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;margin-left:6px"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 21v-5h-5"/></svg>';
+  const svgUri=s=>'url("data:image/svg+xml,'+encodeURIComponent(s)+'")';
+  const ICON_PLUS=svgUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><path d="M14.5 7v15M7 14.5h15" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>');
+  const ICON_MINUS=svgUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><path d="M7 14.5h15" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>');
+  const ICON_COMPASS=svgUri('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><path d="M14.5 3 L19 14.5 H10 Z" fill="#ff3b30"/><path d="M14.5 26 L10 14.5 H19 Z" fill="#fff"/><circle cx="14.5" cy="14.5" r="1.6" fill="#0b1626"/></svg>');
+  (function v070Css(){try{const st=document.createElement('style');st.id='xj6-v070';st.textContent=[
+    // V0.6.9 gave the round column style to every button without a class (bike name, toggle, settings buttons); only real column buttons now
+    '.xj6-colbtn[hidden]{display:none!important}',
+    // 1) bike name pill
+    '#bike{top:10px!important;left:12px!important;max-width:min(30vw,260px)!important;height:auto!important;min-height:0!important;padding:6px 14px!important;border-radius:12px!important;background:rgba(8,18,32,.82)!important;border:1px solid rgba(70,170,255,.45)!important;font:700 16px system-ui,sans-serif!important;color:#fff!important;box-shadow:0 2px 10px rgba(0,0,0,.35)!important;z-index:26}',
+    // 3) zoom + compass on the left, round
+    '.maplibregl-ctrl-bottom-left{left:4px!important}',
+    '.maplibregl-ctrl-bottom-left .maplibregl-ctrl-group{background:transparent!important;box-shadow:none!important;border:0!important;display:flex;flex-direction:column;gap:10px;margin-left:8px!important}',
+    '.maplibregl-ctrl-bottom-left .maplibregl-ctrl-group button{width:50px!important;height:50px!important;border-radius:50%!important;background-color:rgba(10,22,38,.9)!important;border:2px solid rgba(90,185,255,.75)!important;box-shadow:0 2px 10px rgba(0,0,0,.5)!important;display:flex;align-items:center;justify-content:center}',
+    '.maplibregl-ctrl-bottom-left .maplibregl-ctrl-group button+button{border-top:2px solid rgba(90,185,255,.75)!important}',
+    '.maplibregl-ctrl-bottom-left .maplibregl-ctrl-group button .maplibregl-ctrl-icon{width:34px;height:34px;filter:none!important;background-size:34px 34px;background-repeat:no-repeat;background-position:center}',
+    '.maplibregl-ctrl-bottom-left .maplibregl-ctrl-zoom-in .maplibregl-ctrl-icon{background-image:'+ICON_PLUS+'!important}',
+    '.maplibregl-ctrl-bottom-left .maplibregl-ctrl-zoom-out .maplibregl-ctrl-icon{background-image:'+ICON_MINUS+'!important}',
+    '.maplibregl-ctrl-bottom-left .maplibregl-ctrl-compass .maplibregl-ctrl-icon{background-image:'+ICON_COMPASS+'!important}',
+    '.maplibregl-ctrl-bottom-left .maplibregl-ctrl-compass{order:-1}',
+    '@media(max-height:430px){.maplibregl-ctrl-bottom-left .maplibregl-ctrl-group button{width:44px!important;height:44px!important}.maplibregl-ctrl-bottom-left .maplibregl-ctrl-group{gap:7px}}',
+    // 4) info panel: transparent cards with icons
+    '#right{background:transparent!important;border:0!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;overflow:visible!important;width:clamp(178px,19vw,230px)!important;display:flex;flex-direction:column;gap:6px}',
+    '#right section{display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:10px;align-items:center;background:rgba(10,22,34,.32);border:1px solid rgba(255,255,255,.42)!important;border-radius:14px;padding:6px 10px!important;backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);box-shadow:0 2px 10px rgba(0,0,0,.22);text-shadow:0 1px 3px rgba(0,0,0,.85)}',
+    '#right section>*:not(.xj6-ico){grid-column:2;min-width:0}',
+    '#right .xj6-ico{grid-column:1;grid-row:1/span 4;width:34px;height:34px;color:#fff;filter:drop-shadow(0 1px 2px rgba(0,0,0,.8))}',
+    '#right .xj6-ico svg{width:100%;height:100%;display:block}',
+    '#right small{font-size:12px!important;color:#eef4f8!important;line-height:15px}',
+    '#right strong{font-size:clamp(17px,2.1vw,24px)!important;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal!important}',
+    '#right strong .xj6-src{font-size:11px;font-weight:600;opacity:.8;margin-left:4px}',
+    '#xj6-trend,#xj6-windline{font-size:11px!important;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    // 5) compact settings window
+    '#settings{inset:auto!important;left:50%!important;top:50%!important;transform:translate(-50%,-50%);width:min(430px,94vw);max-height:92vh;padding:12px 16px!important;z-index:200!important;border:1px solid rgba(70,170,255,.55)!important;box-shadow:0 10px 40px rgba(0,0,0,.6)}',
+    '#settings h2{font-size:17px;margin:0 0 4px}#settings label{margin:6px 0!important;font-size:13px}#settings .row{gap:8px}#settings .row label{min-width:120px}',
+    '#settings input,#settings select{width:100%;padding:6px 8px}#settings p{margin:6px 0}#settings>p:last-child{display:none}',
+    '#settings button{width:auto!important;height:auto!important;border-radius:10px!important;padding:8px 14px!important}',
+    'body.xj6-settings #mapBtns,body.xj6-settings #xj6-fly,body.xj6-settings #xj6-nav,body.xj6-settings .maplibregl-ctrl-bottom-left,body.xj6-settings #xj6-gps,body.xj6-settings #xj6-rain{visibility:hidden!important}',
+    // 6) legend toggle: wider than tall, glowing like the design
+    '#toggle{width:88px!important;min-width:88px!important;height:30px!important;min-height:0!important;padding:0!important;line-height:26px!important;font-size:20px!important;border-radius:0 0 18px 18px!important;box-shadow:0 0 14px 2px rgba(63,182,255,.8),inset 0 -3px 10px rgba(63,182,255,.35)!important}',
+    // weather time box
+    '#xj6-clock{display:flex;align-items:center;font-size:14px!important;padding:4px 10px!important;border-radius:10px!important}',
+    // 2) attribution collapsed
+    '.maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show) .maplibregl-ctrl-attrib-inner{display:none}'
+  ].join('');document.head.append(st)}catch(e){}})();
+  // 4) icons in the info cards; the small glyph in front of each label is removed (labels stay, other code finds the boxes by them)
+  function infoIcons(){try{const host=$('right');if(!host||host.dataset.xj6Icons)return;const map4=[['Wysokość','alt'],['Temperatura','temp'],['Odległość','dist'],['Czas do celu','time']];
+      for(const sec of host.querySelectorAll('section')){const lab=sec.querySelector('small');if(!lab)continue;const t=lab.textContent||'';const hit=map4.find(m=>t.includes(m[0]));if(!hit)continue;
+        lab.textContent=t.replace(/^[^A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]+/,'');const ic=document.createElement('span');ic.className='xj6-ico';ic.setAttribute('aria-hidden','true');ic.innerHTML=SVG_ICON[hit[1]];sec.prepend(ic)}
+      host.dataset.xj6Icons='1';setTimeout(placeColumn,50)}catch(e){}}
+  // altitude value with a small source note ("GPS" / "teren") so the number fits next to the icon
+  function setAlt(m,src){const a=$('alt');if(!a)return;a.innerHTML=Math.round(m)+' m<span class="xj6-src">'+src+'</span>'}
+  // 1) navigation box (and side panels) always below the bike name
+  function topFree(){const b=$('bike');if(!b||!b.getBoundingClientRect)return 44;const r=b.getBoundingClientRect();return r.height?Math.max(44,Math.round(r.bottom)+8):44}
+  // 2) attribution: collapsed at start; when its text changes it opens for 1 s; a tap on (i) keeps it open for 15 s
+  let attrTimer=null,attrManual=0;
+  function attrEl(){return map&&map.getContainer?map.getContainer().querySelector('.maplibregl-ctrl-attrib'):null}
+  function attrShow(v){const a=attrEl();if(!a)return;a.classList.toggle('maplibregl-compact-show',v);if(v)a.setAttribute('open','');else a.removeAttribute('open')}
+  function attrFlash(){clearTimeout(attrTimer);if(Date.now()<attrManual)return;attrShow(true);attrTimer=setTimeout(()=>attrShow(false),1000)}
+  function attrSetup(){try{const a=attrEl();if(!a||a.dataset.xj6)return;a.dataset.xj6='1';attrShow(false);
+      const btn=a.querySelector('.maplibregl-ctrl-attrib-button');if(btn)btn.addEventListener('click',()=>{attrManual=Date.now()+15000;clearTimeout(attrTimer);attrTimer=setTimeout(()=>{attrManual=0;attrShow(false)},15000)});
+      const inner=a.querySelector('.maplibregl-ctrl-attrib-inner');let lastTxt=inner?inner.textContent:'';
+      if(inner&&typeof MutationObserver!=='undefined')new MutationObserver(()=>{const t=inner.textContent;if(t!==lastTxt){lastTxt=t;attrFlash()}}).observe(inner,{childList:true,subtree:true,characterData:true});
+      // MapLibre may open it again by itself (e.g. after a resize): close it after 1 s unless the rider opened it
+      if(typeof MutationObserver!=='undefined')new MutationObserver(()=>{if(a.classList.contains('maplibregl-compact-show')&&Date.now()>=attrManual&&!attrTimer)attrTimer=setTimeout(()=>{attrTimer=null;attrShow(false)},1000)}).observe(a,{attributes:true,attributeFilter:['class','open']})}catch(e){}}
+  // 5) settings window open -> body class hides buttons, GPS box and navigation box
+  (function settingsWatch(){try{const s=$('settings');if(!s)return;const upd=()=>document.body.classList.toggle('xj6-settings',!s.hidden);upd();
+      if(typeof MutationObserver!=='undefined')new MutationObserver(upd).observe(s,{attributes:true,attributeFilter:['hidden']})}catch(e){}})();
+  // 6) one time when radar and temperature were refreshed within 2 minutes of each other
+  const WX_SAME_MS=120000;let wxHtml='';
+  function wxText(){const r=wxRadarAt?hm(wxRadarAt):(radarOn?'—':'wył.'),t=wxTempAt?hm(wxTempAt):'—';
+    if(wxRadarAt&&wxTempAt&&Math.abs(wxRadarAt-wxTempAt)<=WX_SAME_MS)return 'Radar '+hm(Math.max(wxRadarAt,wxTempAt));
+    return 'Radar '+r+' • Temp. '+t}
+  window.XJ6_v070={infoIcons,setAlt,topFree,wxText,attrFlash,attrShow,niceStep,set wxAt(v){wxRadarAt=v[0];wxTempAt=v[1]}};
+  infoIcons();
   function loadMap(){const script=document.createElement('script');script.src='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.js';script.onload=()=>{const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.css';document.head.append(css);try{
     map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{compact:true,customAttribution:'Teren © Mapterhorn | Trasy: BRouter | Wyszukiwanie: Photon'}});
     ensureMarker();
-    map.on('load',()=>{$('fallback').style.display='none';setTimeout(placeColumn,300);tidyStyle();applyBuildings();addTerrain();startRadar();if(route){drawRouteOnMap(false);onRouteSet()}});
+    map.on('load',()=>{$('fallback').style.display='none';setTimeout(placeColumn,300);attrSetup();setTimeout(attrSetup,1500);infoIcons();tidyStyle();applyBuildings();addTerrain();startRadar();if(route){drawRouteOnMap(false);onRouteSet()}});
     map.on('moveend',()=>{clearTimeout(windTimer);windTimer=setTimeout(drawWind,800)});
     map.on('rotate',rotateWind); // V0.6.2: wind arrows keep the true direction when the map turns
     map.on('click',onMapClickForPlan);
@@ -972,6 +1077,6 @@
     map.on('dragstart',()=>{if(follow)setFollow(false)});
     map.addControl(new maplibregl.NavigationControl({showCompass:true,visualizePitch:false}) /* V0.6.3: compass only turns north, the 3D tilt stays */,'bottom-left');
     // V0.5.8: + / - buttons lifted above the elevation panel, so they do not cover the GPS coordinates
-    placeZoomButtons();window.addEventListener&&window.addEventListener('resize',placeZoomButtons)
+    placeZoomButtons();window.addEventListener&&window.addEventListener('resize',placeZoomButtons);setTimeout(placeZoomButtons,600);attrSetup()
   }catch(e){status('Mapa online niedostępna: '+e.message)}};script.onerror=()=>status('Mapa online zablokowana przez sieć. GPS pozostaje aktywny.');document.head.append(script)}
   loadMap();if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});})();
