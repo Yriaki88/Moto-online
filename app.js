@@ -342,7 +342,7 @@
   // One BRouter request -> {pts:[[lon,lat,ele]], length m, time s}
   // V0.5.4: brouter.de stops older requests from the same user when a new one arrives ("killed by thread-priority-watchdog"),
   // so requests now go one after another, with up to 2 retries after a short pause when the server stops one.
-  const ROUTER_RETRIES=2,ROUTER_RETRY_MS=1500;
+  const ROUTER_RETRIES=3,ROUTER_RETRY_MS=2500; // V0.7.3: one more retry, longer pause
   // V0.5.5: run one step and prefix its error with the step name, so the message shows where it failed
   async function step(name,fn){try{return await fn()}catch(e){throw new Error(name+': '+((e&&e.message)||'błąd'))}}
   function lastPt(to){return Array.isArray(to[0])?to[to.length-1]:to} // V0.6.2: destination of a point or a stop list
@@ -1062,7 +1062,19 @@
   function needApproach(){if(!route||!last||routeIdx>=0||lastOnIdx>0||route.appr)return false;return hav([last.longitude,last.latitude],route.pts[0])>ROUTE_OFF_M}
   function apprOffer(){if(!needApproach())return false;const d=hav([last.longitude,last.latitude],route.pts[0]);
     navBox.innerHTML='<span style="font-size:30px">⚠</span><div>Poza trasą<div style="font-weight:400;font-size:13px">Do startu trasy '+fmtKm(d)+'</div><button type="button" id="xj6-appr-btn">Wytycz dojazd</button></div>';return true}
-  function apprMsg(t){const m=document.getElementById('xj6-appr-msg');if(m)m.textContent=t}
+  function apprMsg(t){const m=document.getElementById('xj6-appr-msg');if(m)m.textContent=t;layoutBoxes()} // V0.7.3: nav box moves when the panel grows
+  // V0.7.3: brouter.de stops long calculations ("thread-priority-watchdog"), so long approaches (over 100 km in a straight line)
+  // are calculated in legs of about 70 km, one after another; each leg starts where the previous one really ended on the road
+  const LEG_KM=70,LEG_FROM_KM=100;
+  async function planLegs(from,to,mode,say){const d=hav(from,to)/1000;if(d<=LEG_FROM_KM)return planRoute(from,to,mode,say);
+    const n=Math.ceil(d/LEG_KM);let pts=[],man=[],time=0,cur=from;
+    for(let k=1;k<=n;k++){const f=k/n,tgt=k===n?to:[from[0]+(to[0]-from[0])*f,from[1]+(to[1]-from[1])*f];
+      const leg=await step('odcinek '+k+'/'+n,()=>planRoute(cur,tgt,mode,t=>say('Odcinek '+k+'/'+n+': '+t)));
+      const lp=leg.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);const off=pts.length?pts.length-1:0;
+      man=man.concat(shiftMan(hintsToMan(leg.hints,lp.length),off));pts=pts.length?pts.concat(lp.slice(1)):lp;
+      time+=Number.isFinite(leg.time)?leg.time:buildRoute('',lp).total/(ROUTE_AVG_KMH/3.6);const e=lp[lp.length-1];cur=[e[0],e[1]]}
+    return{pts,time,man}}
+  function legMan(res){return res.man||hintsToMan(res.hints,res.pts.length)}
   // step 'go' = approach to the start, step 'back' = way back from the end to where you started
   function apprPanel(v,stepName){if(!apprBox){apprBox=el('div','position:absolute;left:12px;top:56px;z-index:22;width:min(340px,calc(100% - 140px));background:rgba(8,18,32,.92);color:#fff;border:1px solid rgba(63,182,255,.6);border-radius:12px;padding:10px 12px;font:14px system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.4)');
       apprBox.id='xj6-appr';apprBox.hidden=true;const host=(map&&map.getContainer&&map.getContainer().parentElement)||document.body;host.append(apprBox)}
@@ -1074,24 +1086,24 @@
     const modes=el('div','margin:4px 0');for(const m of ['curvy','fast','eco']){const b=el('button',BTN_CSS,MODE_NAMES[m]);b.type='button';b.dataset.mode=m;b.addEventListener('click',()=>back?runReturn(m):runApproach(m));modes.append(b)}
     if(back){const no=el('button',BTN_CSS+';background:#56645f','Nie');no.type='button';no.addEventListener('click',()=>apprPanel(false));modes.append(no)}
     const msg=el('div','margin-top:6px;font-size:13px;opacity:.9','');msg.id='xj6-appr-msg';
-    apprBox.append(head,txt,modes,msg);apprBox.hidden=false;if(planPanel)planPanel.hidden=true;if(poiPanel)poiPanel.hidden=true;navUpdate()}
+    apprBox.append(head,txt,modes,msg);apprBox.hidden=false;watchPanel(apprBox);if(planPanel)planPanel.hidden=true;if(poiPanel)poiPanel.hidden=true;navUpdate()}
   function shiftMan(list,by){return (list||[]).map(m=>({i:m.i+by,s:m.s,t:m.t}))}
   function routeDur(r){return r.duration||r.total/(ROUTE_AVG_KMH/3.6)}
   async function runApproach(mode){if(planBusy||!route||!last)return;const base=route,from=[last.longitude,last.latitude],to=[base.pts[0][0],base.pts[0][1]];
     planBusy=true;const t0=Date.now();const say=t=>apprMsg(t+' ('+Math.round((Date.now()-t0)/1000)+' s)');
-    try{const res=await planRoute(from,to,mode,say);const ap=res.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);if(base!==route)return;
+    try{const res=await planLegs(from,to,mode,say);const ap=res.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);if(base!==route)return;
       const pts=ap.concat(base.pts.slice(1));const dest=(base.name||'').split('→').pop().trim()||'cel';
       const nr=buildRoute('Dojazd ('+MODE_NAMES[mode]+') + '+(base.name||'trasa').split('→')[0].trim()+' → '+dest,pts);
-      nr.man=hintsToMan(res.hints,ap.length).concat(shiftMan(base.man,ap.length-1));nr.info=base.info;
+      nr.man=legMan(res).concat(shiftMan(base.man,ap.length-1));nr.info=base.info;
       nr.duration=(Number.isFinite(res.time)?res.time:buildRoute('',ap).total/(ROUTE_AVG_KMH/3.6))+routeDur(base);
       nr.appr={n:ap.length,home:from};await fillElevations(nr);setRoute(nr,true);saveRoute();
       planBusy=false;apprPanel(true,'back');apprMsg('Dojazd dodany: '+fmtKm(buildRoute('',ap).total)+' • cała trasa '+fmtKm(nr.total))}
-    catch(e){apprMsg('Nie udało się wyznaczyć dojazdu: '+e.message)}finally{planBusy=false}}
+    catch(e){apprMsg('Nie udało się wyznaczyć dojazdu: '+e.message+(/watchdog|killed/i.test(e.message)?' (serwer tras przerwał liczenie – spróbuj Najszybsza albo ponownie za chwilę)':''))}finally{planBusy=false}}
   async function runReturn(mode){if(planBusy||!route||!route.appr)return;const base=route,n=base.pts.length-1,from=[base.pts[n][0],base.pts[n][1]],to=base.appr.home;
     planBusy=true;const t0=Date.now();const say=t=>apprMsg(t+' ('+Math.round((Date.now()-t0)/1000)+' s)');
-    try{const res=await planRoute(from,to,mode,say);const rp=res.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);if(base!==route)return;
+    try{const res=await planLegs(from,to,mode,say);const rp=res.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);if(base!==route)return;
       const nr=buildRoute((base.name||'').split('→')[0].trim()+' + powrót ('+MODE_NAMES[mode]+') → Start',base.pts.concat(rp.slice(1)));
-      nr.man=(base.man||[]).concat(shiftMan(hintsToMan(res.hints,rp.length),n));nr.info=base.info;
+      nr.man=(base.man||[]).concat(shiftMan(legMan(res),n));nr.info=base.info;
       nr.duration=routeDur(base)+(Number.isFinite(res.time)?res.time:buildRoute('',rp).total/(ROUTE_AVG_KMH/3.6));
       nr.appr={n:base.appr.n,home:base.appr.home,back:true};await fillElevations(nr);setRoute(nr,false);saveRoute();
       apprMsg('Powrót dodany: '+fmtKm(buildRoute('',rp).total)+' • cała trasa '+fmtKm(nr.total));setTimeout(()=>{if(apprBox&&apprBox.dataset.step==='back')apprPanel(false)},2500)}
