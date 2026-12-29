@@ -1099,7 +1099,13 @@
     if(src&&src.setData)src.setData(data);else{map.addSource('xj6-legs',{type:'geojson',data});const before=firstLabelLayer();
       map.addLayer({id:'xj6-legs',type:'line',source:'xj6-legs',filter:['==',['get','k'],'done'],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#3fb6ff','line-width':['interpolate',['linear'],['zoom'],6,4,12,8],'line-opacity':0.9}},before);
       map.addLayer({id:'xj6-legs-rest',type:'line',source:'xj6-legs',filter:['==',['get','k'],'rest'],paint:{'line-color':'#3fb6ff','line-width':2,'line-dasharray':[2,2],'line-opacity':0.8}},before)}
-    if(follow)setFollow(false);map.easeTo({center:[e[0],e[1]],duration:600})}catch(err){}}
+    if(follow)setFollow(false);legFit(pts)}catch(err){}}
+  // V0.7.6: after each leg the map zooms out to show ALL legs calculated so far (leg 1, then 1-2, then 1-3 ...);
+  // when the approach reaches the GPX start the whole route is shown (setRoute with fit)
+  function legFit(pts){let w=180,s=90,e=-180,n=-90;for(const p of pts){if(p[0]<w)w=p[0];if(p[0]>e)e=p[0];if(p[1]<s)s=p[1];if(p[1]>n)n=p[1]}
+    const box=apprBox&&!apprBox.hidden?apprBox.getBoundingClientRect():null,W=window.innerWidth||800,H=window.innerHeight||400;
+    const left=Math.min(W*0.45,box?Math.round(box.right)+20:60),right=Math.min(W*0.3,260),top=70,bottom=Math.min(H*0.35,130);
+    map.fitBounds([[w,s],[e,n]],{padding:{top,bottom,left,right},pitch:0,bearing:0,duration:800,maxZoom:13})}
   function clearLegPreview(){if(!map)return;try{for(const id of ['xj6-legs-rest','xj6-legs'])if(map.getLayer(id))map.removeLayer(id);if(map.getSource('xj6-legs'))map.removeSource('xj6-legs')}catch(e){}}
   function legMan(res){return res.man||hintsToMan(res.hints,res.pts.length)}
   // step 'go' = approach to the start, step 'back' = way back from the end to where you started
