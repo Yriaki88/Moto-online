@@ -1123,24 +1123,24 @@
   function shiftMan(list,by){return (list||[]).map(m=>({i:m.i+by,s:m.s,t:m.t}))}
   function routeDur(r){return r.duration||r.total/(ROUTE_AVG_KMH/3.6)}
   async function runApproach(mode){if(planBusy||!route||!last)return;const base=route,from=[last.longitude,last.latitude],to=[base.pts[0][0],base.pts[0][1]];
-    planBusy=true;const t0=Date.now();const say=t=>apprMsg(t+' ('+Math.round((Date.now()-t0)/1000)+' s)');
+    planBusy=true;const t0=Date.now();let stage='';const show=()=>{if(stage)apprMsg(stage+' ('+Math.round((Date.now()-t0)/1000)+' s)')};const say=t=>{stage=t;show()};const tick=setInterval(show,1000); // V0.7.7: seconds counter runs all the time
     try{const res=await planLegs(from,to,mode,say);const ap=res.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);if(base!==route)return;
       const pts=ap.concat(base.pts.slice(1));const dest=(base.name||'').split('→').pop().trim()||'cel';
       const nr=buildRoute('Dojazd ('+MODE_NAMES[mode]+') + '+(base.name||'trasa').split('→')[0].trim()+' → '+dest,pts);
       nr.man=legMan(res).concat(shiftMan(base.man,ap.length-1));nr.info=base.info;
       nr.duration=(Number.isFinite(res.time)?res.time:buildRoute('',ap).total/(ROUTE_AVG_KMH/3.6))+routeDur(base);
       nr.appr={n:ap.length,home:from};clearLegPreview();await fillElevations(nr);setRoute(nr,true);saveRoute();
-      planBusy=false;apprPanel(true,'back');apprMsg('Dojazd dodany: '+fmtKm(buildRoute('',ap).total)+' • cała trasa '+fmtKm(nr.total))}
-    catch(e){clearLegPreview();apprMsg('Nie udało się wyznaczyć dojazdu: '+e.message+(/watchdog|killed/i.test(e.message)?' (serwer tras przerwał liczenie – spróbuj Najszybsza albo ponownie za chwilę)':''))}finally{planBusy=false}}
+      clearInterval(tick);planBusy=false;apprPanel(true,'back');apprMsg('Dojazd dodany: '+fmtKm(buildRoute('',ap).total)+' • cała trasa '+fmtKm(nr.total))}
+    catch(e){clearInterval(tick);clearLegPreview();apprMsg('Nie udało się wyznaczyć dojazdu: '+e.message+(/watchdog|killed/i.test(e.message)?' (serwer tras przerwał liczenie – spróbuj Najszybsza albo ponownie za chwilę)':''))}finally{clearInterval(tick);planBusy=false}}
   async function runReturn(mode){if(planBusy||!route||!route.appr)return;const base=route,n=base.pts.length-1,from=[base.pts[n][0],base.pts[n][1]],to=base.appr.home;
-    planBusy=true;const t0=Date.now();const say=t=>apprMsg(t+' ('+Math.round((Date.now()-t0)/1000)+' s)');
+    planBusy=true;const t0=Date.now();let stage='';const show=()=>{if(stage)apprMsg(stage+' ('+Math.round((Date.now()-t0)/1000)+' s)')};const say=t=>{stage=t;show()};const tick=setInterval(show,1000); // V0.7.7: seconds counter runs all the time
     try{const res=await planLegs(from,to,mode,say);const rp=res.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);if(base!==route)return;
       const nr=buildRoute((base.name||'').split('→')[0].trim()+' + powrót ('+MODE_NAMES[mode]+') → Start',base.pts.concat(rp.slice(1)));
       nr.man=(base.man||[]).concat(shiftMan(legMan(res),n));nr.info=base.info;
       nr.duration=routeDur(base)+(Number.isFinite(res.time)?res.time:buildRoute('',rp).total/(ROUTE_AVG_KMH/3.6));
       nr.appr={n:base.appr.n,home:base.appr.home,back:true};clearLegPreview();await fillElevations(nr);setRoute(nr,false);saveRoute();
-      apprMsg('Powrót dodany: '+fmtKm(buildRoute('',rp).total)+' • cała trasa '+fmtKm(nr.total));setTimeout(()=>{if(apprBox&&apprBox.dataset.step==='back')apprPanel(false)},2500)}
-    catch(e){clearLegPreview();apprMsg('Nie udało się wyznaczyć powrotu: '+e.message)}finally{planBusy=false}}
+      clearInterval(tick);apprMsg('Powrót dodany: '+fmtKm(buildRoute('',rp).total)+' • cała trasa '+fmtKm(nr.total));setTimeout(()=>{if(apprBox&&apprBox.dataset.step==='back')apprPanel(false)},2500)}
+    catch(e){clearInterval(tick);clearLegPreview();apprMsg('Nie udało się wyznaczyć powrotu: '+e.message)}finally{clearInterval(tick);planBusy=false}}
   window.XJ6_v070={infoIcons,setAlt,topFree,wxText,attrFlash,attrShow,niceStep,set wxAt(v){wxRadarAt=v[0];wxTempAt=v[1]}};
   window.XJ6_v071={needApproach,apprPanel,runApproach,runReturn,get apprBox(){return apprBox}};
   infoIcons();
