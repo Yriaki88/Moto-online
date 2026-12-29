@@ -1,7 +1,7 @@
-// XJ6 Navigator service worker (V0.6.7)
+// XJ6 Navigator service worker (V0.6.8)
 // Network first for the app's own files: a new app.js on GitHub is used immediately when online,
 // the last downloaded copy is used when offline. Map tiles, radar, routing and weather are never cached here.
-const CACHE = 'xj6-pwa-v067';
+const CACHE = 'xj6-pwa-v068';
 const CORE = ['./', './index.html', './app.js'];
 self.addEventListener('install', e => {
   // Pre-cache the core files; a missing file must not stop the installation

@@ -592,7 +592,7 @@
     return out.sort((a,b)=>a.i-b.i)}
   let navBox=null;
   // V0.6.7: speaker icon (voice on / off) added after every refresh of the navigation box
-  function navUpdate(){navUpdate0();if(navBox&&navBox.style.display!=='none'){const v=document.createElement('span');v.id='xj6-voice';v.textContent=voiceOn?'🔊':'🔇';v.title=voiceOn?'Wyłącz komunikaty głosowe':'Włącz komunikaty głosowe';v.style.cssText='margin-left:auto;font-size:22px;cursor:default;padding:0 2px';navBox.append(v)}}
+  function navUpdate(){navUpdate0();if(navBox&&navBox.style.display!=='none'){const v=document.createElement('span');v.id='xj6-voice';v.textContent=voiceOn?'🔊':'🔇';v.title=voiceOn?'Wyłącz komunikaty głosowe':'Włącz komunikaty głosowe';v.style.cssText='margin-left:auto;font-size:22px;cursor:default;padding:0 2px';navBox.append(v)}layoutBoxes();watchPanel(planPanel);watchPanel(poiPanel)}
   function navUpdate0(){try{dimUpdate()}catch(e){}if(!navBox){navBox=fixedBox('xj6-nav','position:fixed;left:12px;top:44px;z-index:25;min-width:180px;max-width:320px;background:rgba(16,41,34,.85);color:#fff;border:1px solid rgba(120,200,255,.5);border-radius:12px;padding:8px 12px;font:600 15px system-ui,sans-serif;display:flex;gap:10px;align-items:center');
       navBox.addEventListener('click',e=>{if(e.target&&e.target.id==='xj6-voice')setVoice(!voiceOn)})}
     if(!route||planPanel&&!planPanel.hidden){navBox.hidden=true;navBox.style.display='none';return}
@@ -749,7 +749,7 @@
     poiPanel.append(head,cats,hide,msg,hint,list,credit);
     const host=(map&&map.getContainer&&map.getContainer().parentElement)||document.body;host.append(poiPanel);paintPoiCats();return poiPanel}
   function paintPoiCats(){if(!poiPanel)return;for(const b of poiPanel.querySelectorAll('#xj6-poi-cats button')){const on=!!poiSel[b.dataset.cat];b.style.background=on?'#75b6a0':'#2c4a40';b.style.color=on?'#102922':'#fff'}}
-  function showPoiPanel(v){buildPoiPanel();poiPanel.hidden=!v;if(v){if(planPanel&&!planPanel.hidden)showPlanner(false);poiOn=true;if(!poiItems.length&&!poiBusy)poiSearch();else renderPoiList()}}
+  function showPoiPanel(v){buildPoiPanel();poiPanel.hidden=!v;setTimeout(()=>{try{navUpdate()}catch(e){}},0);if(v){if(planPanel&&!planPanel.hidden)showPlanner(false);poiOn=true;if(!poiItems.length&&!poiBusy)poiSearch();else renderPoiList()}}
   window.XJ6_poi={poiQuery,poiSearch,showPoiPanel,addStop,get items(){return poiItems},get markers(){return poiMarkers},set on(v){poiOn=v},sel:poiSel};
   // ---- 5) Clock, destination flag, map / satellite layers ----
   // V0.6.6: 3D buildings can be switched on / off with a button (saved), on every map type
@@ -816,11 +816,33 @@
     const rec=mk('xj6-btn-rec','REC','Zapis przejechanej trasy – start / stop',()=>recToggle());rec.style.fontSize='13px';rec.style.fontWeight='800';
     if(btnGpx){const g=row();btnGpx.before(g);g.append(btnGpx,rec)}else ref.after(rec);
     recPaint();
+    // V0.6.8: less used buttons go into a ☰ menu that opens to the left, so the column does not reach the info panel on the right
+    const menu=mk('xj6-btn-menu','☰','Więcej: radar, mapa/satelita, budynki, wiatr, miejsca, GPX, zapis trasy',()=>openMenu(!menuOpen));
+    (btnPlan||ref).before(menu);
+    fly=document.createElement('div');fly.id='xj6-fly';fly.style.cssText='position:fixed;z-index:30;display:none;flex-direction:row-reverse;gap:8px;align-items:center;padding:6px;border-radius:14px;background:rgba(16,41,34,.55);box-shadow:0 4px 14px rgba(0,0,0,.3)';
+    fly.append(...[$('btnRadar'),lay.parentElement,wind,poi,btnGpx?btnGpx.parentElement:rec].filter(Boolean));document.body.append(fly);recPaint();
+    fly.addEventListener('pointerdown',()=>armMenuClose());
+    fly.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('button');if(b&&(b===btnGpx||b.id==='xj6-btn-poi'))openMenu(false)});
+    document.addEventListener('pointerdown',e=>{if(menuOpen&&!menuPin&&!fly.contains(e.target)&&!menu.contains(e.target))openMenu(false)});
+    window.addEventListener('resize',()=>{if(menuOpen)placeMenu()});
     // V0.6.7: column buttons get a common class for dimming during navigation
     const cls=ref.className;for(const b of document.querySelectorAll('button'))if(b.className===cls||['btn3d','btnFollow','btnRadar'].includes(b.id))b.classList.add('xj6-colbtn');
     for(const b of document.querySelectorAll('.xj6-colbtn'))b.addEventListener('pointerdown',undimBriefly);
     dimUpdate()}
   function paintToggle(b,on){b.style.opacity=on?'1':'.6';b.style.boxShadow=on?'inset 0 0 0 3px #7dff9a':'';b.setAttribute('aria-pressed',on?'true':'false')}
+  // ===== V0.6.8: ☰ menu and free-space layout of the boxes =====
+  let fly=null,menuOpen=false,menuPin=false,menuTimer=null;
+  function placeMenu(){const m=document.getElementById('xj6-btn-menu');if(!m||!fly)return;const r=m.getBoundingClientRect();
+    fly.style.right=Math.round(window.innerWidth-r.left+8)+'px';fly.style.top=Math.max(4,Math.round(r.top+r.height/2-fly.offsetHeight/2))+'px'}
+  function armMenuClose(){clearTimeout(menuTimer);if(!menuPin)menuTimer=setTimeout(()=>openMenu(false),8000)}
+  function openMenu(v){if(!fly)return;menuOpen=v;fly.style.display=v?'flex':'none';const m=document.getElementById('xj6-btn-menu');if(m)m.setAttribute('aria-expanded',v?'true':'false');
+    if(v){placeMenu();armMenuClose()}else clearTimeout(menuTimer)}
+  // Navigation box: under an open side panel (planner / places); if there is no room below, to the right of it
+  function layoutBoxes(){if(!navBox)return;const p=[planPanel,poiPanel].find(x=>x&&!x.hidden);let top=44,left=12;
+    if(p){const r=p.getBoundingClientRect(),h=navBox.offsetHeight||60;if(r.bottom+8+h<window.innerHeight-110)top=Math.round(r.bottom)+8;else{left=Math.round(r.right)+8}}
+    navBox.style.top=top+'px';navBox.style.left=left+'px'}
+  function watchPanel(p){try{if(p&&typeof ResizeObserver!=='undefined'&&!p._xj6ro){p._xj6ro=new ResizeObserver(()=>layoutBoxes());p._xj6ro.observe(p)}}catch(e){}}
+  window.XJ6_v068={openMenu,set pin(v){menuPin=v},get menuOpen(){return menuOpen},layoutBoxes};
   // ===== V0.6.7 =====
   // ---- Buttons half transparent while navigating (route set, planner / POI closed, map follows you); a tap shows them for 6 s ----
   (function dimCss(){try{const st=document.createElement('style');st.textContent='.xj6-colbtn{transition:opacity .3s}body.xj6-dim:not(.xj6-undim) .xj6-colbtn{opacity:.45!important}';document.head.append(st)}catch(e){}})();
@@ -868,7 +890,7 @@
   function recSave(){try{localStorage.setItem(REC_KEY,JSON.stringify({on:recOn,start:recStart,pts:recPts}))}catch(e){}}
   function recLen(){let m=0;for(let i=1;i<recPts.length;i++)m+=hav(recPts[i-1],recPts[i]);return m}
   function recPaint(){const b=document.getElementById('xj6-btn-rec');if(!b)return;b.style.background=recOn?'#d93025':'';b.style.color=recOn?'#fff':'';
-    b.textContent=recOn?'● '+(recLen()/1000).toFixed(1).replace('.',','):'REC';b.title=recOn?'Zapis trwa – dotknij, aby zakończyć i pobrać GPX':'Zapis przejechanej trasy – start';b.setAttribute('aria-pressed',recOn?'true':'false')}
+    b.textContent=recOn?'● '+(recLen()/1000).toFixed(1).replace('.',','):'REC';b.title=recOn?'Zapis trwa – dotknij, aby zakończyć i pobrać GPX':'Zapis przejechanej trasy – start';b.setAttribute('aria-pressed',recOn?'true':'false');const mb=document.getElementById('xj6-btn-menu');if(mb)mb.style.boxShadow=recOn?'inset 0 0 0 3px #d93025':''}
   function recFix(c){if(!recOn||!c||!(c.accuracy<=50))return;const p=[+c.longitude.toFixed(6),+c.latitude.toFixed(6),Number.isFinite(c.altitude)?Math.round(c.altitude):null,Date.now()];
     if(recPts.length&&hav(recPts[recPts.length-1],p)<10)return;recPts.push(p);if(recPts.length%10===0)recSave();if(recPts.length%5===0)recPaint()}
   function recGpx(){const iso=t=>new Date(t).toISOString();let x='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="XJ6 Navigator" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>XJ6 '+iso(recStart)+'</name><trkseg>\n';
