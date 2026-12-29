@@ -425,13 +425,30 @@
     box.append(el('div','font-weight:700;margin:2px 0','Przystanki:'));
     planVia.forEach((v,i)=>{const r=el('div','display:flex;align-items:center;gap:4px');r.append(el('span','flex:1',(i+1)+'. '+v.name));
       const x=el('button',BTN_CSS+';padding:4px 8px;margin:2px 0','✕');x.type='button';x.title='Usuń przystanek';
-      x.addEventListener('click',()=>{if(planBusy)return;planVia.splice(i,1);renderVia();if(planDest)runPlan()});r.append(x);box.append(r)})}
+      x.addEventListener('click',()=>{if(planBusy)return;planVia.splice(i,1);renderVia();/* V0.6.6: last added stop -> previous route restored without recalculation */if(v.prev&&v.after&&route===v.after){setRoute(v.prev,false);saveRoute();planMsg('Przystanek usunięty – przywrócono poprzednią trasę')}else if(planDest)runPlan()});r.append(x);box.append(r)})}
   // Adds a stop (POI) and recalculates the route: start = current position, then the stops, then the destination
   function addStop(lonlat,name){if(planBusy){alert('Poczekaj – trwa liczenie trasy');return}
     if(!planDest){if(!route){setDest(lonlat,name);buildPlanner();showPlanner(true);planMsg('Cel ustawiony – wybierz rodzaj trasy');return}
       const e=route.pts[route.pts.length-1];setDest([e[0],e[1]],(route.name||'').split('→').pop().trim()||'cel trasy')}
     let ri=0;if(route){let bd=Infinity;for(let i=0;i<route.pts.length;i+=3){const d=hav(lonlat,route.pts[i]);if(d<bd){bd=d;ri=i}}}
-    planVia.push({lonlat,name,ri});planVia.sort((a,b)=>a.ri-b.ri);buildPlanner();renderVia();showPlanner(true);runPlan()}
+    const v={lonlat,name,ri};planVia.push(v);planVia.sort((a,b)=>a.ri-b.ri);buildPlanner();renderVia();showPlanner(true);
+    if(route)insertStop(v);else runPlan()}
+  // V0.6.6: adding a stop to an existing route calculates only the detour (~1 km before the stop -> stop -> ~1 km after)
+  // with car-fast and splices it into the route, instead of recalculating the whole route. Falls back to a full calculation.
+  const STOP_SPAN_M=1500,STOP_TIMEOUT_MS=25000;
+  async function insertStop(v){const r0=route;if(!r0)return runPlan();planBusy=true;const t0=Date.now();planMsg('Dodaję przystanek – liczę tylko objazd…');
+    try{let bi=0,bd=Infinity;for(let i=0;i<r0.pts.length;i++){const d=hav(v.lonlat,r0.pts[i]);if(d<bd){bd=d;bi=i}}
+      let ia=bi;while(ia>0&&r0.cum[bi]-r0.cum[ia]<STOP_SPAN_M)ia--;let ib=bi;while(ib<r0.pts.length-1&&r0.cum[ib]-r0.cum[bi]<STOP_SPAN_M)ib++;
+      const a=r0.pts[ia],b=r0.pts[ib];const det=await brouter([a[0],a[1]],[v.lonlat,[b[0],b[1]]],'car-fast',0,STOP_TIMEOUT_MS);
+      if(route!==r0)return;const dp=det.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);
+      const pts=r0.pts.slice(0,ia).concat(dp,r0.pts.slice(ib+1));const nr=buildRoute(r0.name,pts);nr.info=r0.info;
+      const shift=dp.length-(ib-ia+1);const dm=hintsToMan(det.hints,dp.length).map(m=>({i:m.i+ia,s:m.s,t:m.t}));
+      nr.man=(r0.man||[]).filter(m=>m.i<ia).concat(dm,(r0.man||[]).filter(m=>m.i>ib).map(m=>({i:m.i+shift,s:m.s,t:m.t})));
+      if(r0.duration){const segOld=r0.cum[ib]-r0.cum[ia],sp=r0.total/r0.duration;nr.duration=Math.max(0,r0.duration-segOld/sp+(Number.isFinite(det.time)?det.time:buildRoute('',dp).total/sp))}
+      v.prev=r0;v.after=nr;await fillElevations(nr);setRoute(nr,false);saveRoute();
+      planMsg('Przystanek dodany w '+Math.round((Date.now()-t0)/1000)+' s: '+fmtKm(nr.total)+(nr.duration?', ok. '+fmtDur(nr.duration):'')+' (objazd +'+fmtKm(Math.max(0,nr.total-r0.total))+')')}
+    catch(e){planMsg('Szybki objazd nie wyszedł ('+e.message+') – liczę całą trasę…');planBusy=false;return runPlan()}
+    finally{planBusy=false}}
   function showPlanner(v){buildPlanner();planPanel.hidden=!v;if(v&&poiPanel)poiPanel.hidden=true;if(!v)pickOnMap=false;navUpdate()}
   function planMsg(t){const m=document.getElementById('xj6-plan-msg');if(m)m.textContent=t}
   async function runPlan(){if(planBusy)return;if(!planDest){planMsg('Najpierw wybierz cel');return}
@@ -732,6 +749,10 @@
   function showPoiPanel(v){buildPoiPanel();poiPanel.hidden=!v;if(v){if(planPanel&&!planPanel.hidden)showPlanner(false);poiOn=true;if(!poiItems.length&&!poiBusy)poiSearch();else renderPoiList()}}
   window.XJ6_poi={poiQuery,poiSearch,showPoiPanel,addStop,get items(){return poiItems},get markers(){return poiMarkers},set on(v){poiOn=v},sel:poiSel};
   // ---- 5) Clock, destination flag, map / satellite layers ----
+  // V0.6.6: 3D buildings can be switched on / off with a button (saved), on every map type
+  let bldOn=true;try{bldOn=localStorage.getItem('xj6-pwa-bld')!=='0'}catch(e){}
+  function applyBuildings(){if(!map||!map.getStyle)return;try{for(const l of map.getStyle().layers||[])if(l.type==='fill-extrusion')map.setLayoutProperty(l.id,'visibility',bldOn?'visible':'none')}catch(e){}}
+  function setBuildings(v){bldOn=v;try{localStorage.setItem('xj6-pwa-bld',v?'1':'0')}catch(e){}applyBuildings()}
   let clockBox=null,destMarker=null,satOn=false,wxRadarAt=0,wxTempAt=0;
   function clockTick(){if(!clockBox)clockBox=fixedBox('xj6-clock','position:fixed;top:6px;right:12px;z-index:40;font:700 13px system-ui,sans-serif;color:#fff;background:rgba(16,41,34,.72);border-radius:8px;padding:3px 9px;pointer-events:none');
     wxTick()}
@@ -753,7 +774,7 @@
     if(map.getLayer('xj6-sat')&&map.getLayer('xj6-radar'))map.moveLayer('xj6-sat','xj6-radar'); // keep the radar above the photo
     if(map.getLayer('xj6-radar'))map.setPaintProperty('xj6-radar','raster-opacity',v?RADAR_SAT_OPACITY:RADAR_OPACITY);
     // V0.6.4: 3D buildings stay visible on every map (map and satellite)
-    for(const l of map.getStyle().layers||[])if(l.type==='fill-extrusion')map.setLayoutProperty(l.id,'visibility','visible')}catch(e){status('Satelita niedostępny: '+e.message)}}
+    applyBuildings()}catch(e){status('Satelita niedostępny: '+e.message)}}
   // ---- 6) Wind: grid of arrows on the visible map (Open-Meteo, several points in one request) ----
   let windOn=false,windMarkers=[],windKey='',windTimer=null;
   const WIND_ICON='<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="display:block;margin:auto"><path d="M3 8h10.5a3 3 0 1 0-3-3"/><path d="M3 12h16a3 3 0 1 1-3 3"/><path d="M3 16h7.5a2.5 2.5 0 1 1-2.5 2.5"/></svg>';
@@ -784,11 +805,14 @@
     // V0.6.2: clear wind icon (wind lines), green frame when the wind layer is on
     const wind=mk('xj6-btn-wind','','Wiatr na mapie – włącz / wyłącz',b=>{setWind(!windOn);paintToggle(b,windOn)});wind.innerHTML=WIND_ICON;paintToggle(wind,false);
     const poi=mk('xj6-btn-poi','📍','Miejsca przy trasie (paliwo, biwak, nocleg, jedzenie)',()=>showPoiPanel(!poiPanelOpen()));
-    ref.before(lay,wind,poi)}
+    const bt=()=>bldOn?'Ukryj budynki 3D':'Pokaż budynki 3D';
+    const bld=mk('xj6-btn-bld','🏢',bt(),b=>{setBuildings(!bldOn);paintToggle(b,bldOn);b.title=bt();b.setAttribute('aria-label',bt())});paintToggle(bld,bldOn);
+    ref.before(lay,bld,wind,poi)}
   function paintToggle(b,on){b.style.opacity=on?'1':'.6';b.style.boxShadow=on?'inset 0 0 0 3px #7dff9a':'';b.setAttribute('aria-pressed',on?'true':'false')}
   // ---- hooks used by the existing code ----
   function onRouteSet(){fuelPlan();destFlag();navUpdate();trendUpdate();rainLast=0;rainLastC=-1;rainCheck(true);if(poiOn)poiSearch()}
   function onFix(){navUpdate();trendUpdate();rainCheck(false)}
+  window.XJ6_v066={setBuildings,get bldOn(){return bldOn}};
   window.XJ6_v062={rejoinRequest,rejoinTarget,clearRejoin,get rejoin(){return rejoin},get lastOnIdx(){return lastOnIdx},rainCheck,get rainLastC(){return rainLastC}};
   window.XJ6_v060={hintsToMan,navUpdate,trendUpdate,rainCheck,showRain,fuelPlan,safeRangeM,setWind,setSatellite,get radarData(){return radarData},set radarData(v){radarData=v}}; // exposed for testing
   function placeZoomButtons(){try{const box=map.getContainer().querySelector('.maplibregl-ctrl-bottom-left');if(!box)return;
@@ -816,7 +840,7 @@
   function loadMap(){const script=document.createElement('script');script.src='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.js';script.onload=()=>{const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/maplibre-gl@5.7.1/dist/maplibre-gl.css';document.head.append(css);try{
     map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center:last?[last.longitude,last.latitude]:[5.304,51.698],zoom:10,maxPitch:75,attributionControl:{compact:true,customAttribution:'Teren © Mapterhorn | Trasy: BRouter | Wyszukiwanie: Photon'}});
     ensureMarker();
-    map.on('load',()=>{$('fallback').style.display='none';tidyStyle();addTerrain();startRadar();if(route){drawRouteOnMap(false);onRouteSet()}});
+    map.on('load',()=>{$('fallback').style.display='none';tidyStyle();applyBuildings();addTerrain();startRadar();if(route){drawRouteOnMap(false);onRouteSet()}});
     map.on('moveend',()=>{clearTimeout(windTimer);windTimer=setTimeout(drawWind,800)});
     map.on('rotate',rotateWind); // V0.6.2: wind arrows keep the true direction when the map turns
     map.on('click',onMapClickForPlan);
