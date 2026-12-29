@@ -1081,9 +1081,9 @@
   function apprMsg(t){const m=document.getElementById('xj6-appr-msg');if(m)m.textContent=t;layoutBoxes()} // V0.7.3: nav box moves when the panel grows
   // V0.7.3: brouter.de stops long calculations ("thread-priority-watchdog"), so long approaches (over 100 km in a straight line)
   // are calculated in legs of about 70 km, one after another; each leg starts where the previous one really ended on the road
-  const LEG_KM=70,LEG_FROM_KM=100;
+  const LEG_KM=70,LEG_KM_FAST=35,LEG_FROM_KM=100; // V0.7.8: 35 km legs for Najszybsza / Ekonomiczna, 70 km for Kręta
   async function planLegs(from,to,mode,say){const d=hav(from,to)/1000;if(d<=LEG_FROM_KM)return planRoute(from,to,mode,say);
-    const n=Math.ceil(d/LEG_KM);let pts=[],man=[],time=0,cur=from;
+    const n=Math.ceil(d/(mode==='curvy'?LEG_KM:LEG_KM_FAST));let pts=[],man=[],time=0,cur=from;
     for(let k=1;k<=n;k++){const f=k/n,tgt=k===n?to:[from[0]+(to[0]-from[0])*f,from[1]+(to[1]-from[1])*f];
       const leg=await step('odcinek '+k+'/'+n,()=>planRoute(cur,tgt,mode,t=>say('Odcinek '+k+'/'+n+': '+t)));
       const lp=leg.pts.map(p=>[p[0],p[1],Number.isFinite(p[2])?p[2]:NaN]);const off=pts.length?pts.length-1:0;
