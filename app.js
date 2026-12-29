@@ -1,4 +1,6 @@
 (()=>{'use strict';const $=id=>document.getElementById(id);const defaults={name:'Yamaha XJ6',fuel:5,tank:17.3,reserve:3,alerts:'all'};let cfg={...defaults};try{const s=JSON.parse(localStorage.getItem('xj6-pwa-config')||'null');if(s&&typeof s==='object')cfg={...cfg,...s}}catch(e){}let open=true,timer=null,map=null,last=null,marker=null,pinEl=null;const status=s=>$('status').textContent=s;function bar(v){open=v;$('weather').hidden=!v;$('top').classList.toggle('expanded',v);$('toggle').textContent=v?'⌃':'⌄';$('bike').style.opacity=v?'1':'.2';clearTimeout(timer);if(v)timer=setTimeout(()=>bar(false),5000)}$('toggle').addEventListener('click',()=>bar(!open));$('bike').addEventListener('click',()=>{$('settings').hidden=false;$('name').value=cfg.name;$('fuel').value=cfg.fuel;$('tank').value=cfg.tank;$('reserve').value=cfg.reserve;$('alerts').value=cfg.alerts;calc()});$('close').addEventListener('click',()=>{$('settings').hidden=true});function calc(){const f=Number($('fuel').value),t=Number($('tank').value),r=Number($('reserve').value);$('range').textContent=Number.isFinite(f)&&f>0&&Number.isFinite(t)&&Number.isFinite(r)&&r<t?'Bezpieczny zasięg: '+Math.round((t-r)/f*100)+' km':'Sprawdź wartości paliwa'}['fuel','tank','reserve'].forEach(k=>$(k).addEventListener('input',calc));$('save').addEventListener('click',()=>{const n=$('name').value.trim(),f=Number($('fuel').value),t=Number($('tank').value),r=Number($('reserve').value);if(!n||!Number.isFinite(f)||f<.5||f>30||!Number.isFinite(t)||t<1||t>80||!Number.isFinite(r)||r<0||r>=t){alert('Sprawdź nazwę i dane paliwa.');return}cfg={name:n,fuel:f,tank:t,reserve:r,alerts:$('alerts').value};try{localStorage.setItem('xj6-pwa-config',JSON.stringify(cfg))}catch(e){alert('Przeglądarka zablokowała zapis ustawień.')}$('bike').textContent=cfg.name;$('settings').hidden=true});$('bike').textContent=cfg.name;bar(true);
+  // V0.5.7: GPS coordinates box moved right so the + / - zoom buttons in the bottom-left corner do not cover it
+  try{$('status').style.marginLeft='48px'}catch(e){}
   // ---- 3D terrain settings (V0.2) ----
   const DEM_URL='https://tiles.mapterhorn.com/tilejson.json';
   const PITCH_3D=60,ZOOM_FOLLOW=14,EXAGGERATION=1.3;
@@ -202,6 +204,7 @@
   window.XJ6_route={parseGpx,buildRoute,elevStats,gradientExpr,importGpxText,get route(){return route},get idx(){return routeIdx}}; // exposed for testing
   // ---- Route planner (V0.5.0; V0.5.2: Photon search with suggestions and local bias, parallel requests, profile fallback chain;
   //      V0.5.3: 60 s request limit; V0.5.4: sequential requests with retry, live seconds counter, result summary instead of a stale message, curve score in the profile panel;
+  //      V0.5.7: whole curvy calculation limited to 100 s, single fallback (moped, 1 variant), reason of a fallback shown in the profile panel;
   //      V0.5.6: all calculated curvy variants listed in the planner, the rider picks one (others shown grey on the map);
   //      V0.5.5: 180 s request limit, stage name in error messages, fewer variants for long routes, curvy route still calculated when the reference route fails) ----
   // Destination search (Photon by komoot, OpenStreetMap data) or a tap on the map, then routing with BRouter (brouter.de, free, no key).
@@ -213,7 +216,9 @@
   const LONG_ROUTE_KM=150,LONG_ROUTE_ALTS=2; // V0.5.5: start-destination distance above 150 km in a straight line -> only 2 curvy variants
   const CURVY_MAX_DETOUR=1.6;   // curvy route may be at most 60% longer than the fastest one
   const CURVY_ALTS=[0,1,2,3];   // BRouter alternatives that are scored for curvature
-  const CURVY_FALLBACKS=['moped','car-eco']; // built-in profiles used when the own profile is rejected (moped: no motorways / expressways)
+  const CURVY_FALLBACKS=['moped']; // V0.5.7: one built-in fallback when the own profile fails (moped: no motorways / expressways); car-eco removed, it is not curvy
+  const CURVY_BUDGET_MS=100000; // V0.5.7: the whole curvy calculation (all requests together) may take at most 100 s
+  let planDeadline=0; // time (ms) when the current curvy calculation must stop; 0 = no overall limit
   const MODE_KEY='xj6-pwa-route-mode',MODE_NAMES={curvy:'Kręta',fast:'Najszybsza',eco:'Ekonomiczna'};
   // Own profile for curvy riding: prefers secondary / tertiary / unclassified paved roads, avoids motorways, trunk roads,
   // towns, unpaved roads and private access. Climbs are not penalised (hills usually mean bends).
@@ -259,9 +264,13 @@
     for(let i=2;i<p.length;i++){let d=Math.abs(bearing(p[i-1],p[i])-bearing(p[i-2],p[i-1]));if(d>180)d=360-d;if(d>=10&&d<=150)turn+=d}
     return len>0?turn/(len/1000):0}
   // fetch with a time limit, so a slow server never leaves the planner waiting forever
-  async function fetchT(url,opt){const c=typeof AbortController!=='undefined'?new AbortController():null;const t=c?setTimeout(()=>c.abort(),ROUTER_TIMEOUT_MS):null;
+  // V0.5.7: the request also stops when the overall curvy time limit (planDeadline) is reached
+  async function fetchT(url,opt){const left=planDeadline?planDeadline-Date.now():Infinity;
+    if(left<1000)throw new Error('limit czasu krętej trasy ('+Math.round(CURVY_BUDGET_MS/1000)+' s) wyczerpany');
+    const ms=Math.min(ROUTER_TIMEOUT_MS,left),byBudget=ms<ROUTER_TIMEOUT_MS;
+    const c=typeof AbortController!=='undefined'?new AbortController():null;const t=c?setTimeout(()=>c.abort(),ms):null;
     try{return await fetch(url,Object.assign({},opt||{},c?{signal:c.signal}:{}))}
-    catch(e){throw new Error(e&&e.name==='AbortError'?'serwer nie odpowiedział w '+Math.round(ROUTER_TIMEOUT_MS/1000)+' s':(e&&e.message)||'błąd sieci')}
+    catch(e){throw new Error(e&&e.name==='AbortError'?(byBudget?'limit czasu krętej trasy ('+Math.round(CURVY_BUDGET_MS/1000)+' s) wyczerpany':'serwer nie odpowiedział w '+Math.round(ROUTER_TIMEOUT_MS/1000)+' s'):(e&&e.message)||'błąd sieci')}
     finally{if(t)clearTimeout(t)}}
   async function uploadCurvyProfile(){if(curvyProfileId)return curvyProfileId;
     const r=await fetchT(BROUTER+'/profile',{method:'POST',body:CURVY_PROFILE});const txt=await r.text();if(!r.ok)throw new Error('HTTP '+r.status+' '+txt.slice(0,80));
@@ -281,29 +290,33 @@
     return{pts,length:Number(pr['track-length'])||NaN,time:Number(pr['total-time'])||NaN,profile,alt}}
   // All alternatives of one profile, one after another; failed alternatives are skipped, the last error is kept for the message
   // V0.5.5: long routes (straight line above LONG_ROUTE_KM) use only the first LONG_ROUTE_ALTS variants
-  let lastAltError='',serverSlow=false; // serverSlow: a variant hit the time limit -> do not queue more long requests
+  let lastAltError='',lastAltRaw='',serverSlow=false; // serverSlow: a variant hit the time limit -> do not queue more long requests
   function altList(from,to){return hav(from,to)/1000>LONG_ROUTE_KM?CURVY_ALTS.slice(0,LONG_ROUTE_ALTS):CURVY_ALTS}
-  async function alternatives(from,to,prof,say,label){const out=[],alts=altList(from,to);
-    for(const a of alts){if(say)say('Kręta: '+label+', wariant '+(a+1)+'/'+alts.length+'…');try{out.push(await brouter(from,to,prof,a))}catch(e){lastAltError=label+' wariant '+(a+1)+': '+e.message;
-      if(/nie odpowiedział/.test(e.message)){serverSlow=true;break}}}return out}
+  async function alternatives(from,to,prof,say,label,maxAlts){let alts=altList(from,to);if(maxAlts)alts=alts.slice(0,maxAlts);const out=[];
+    for(const a of alts){if(say)say('Kręta: '+label+', wariant '+(a+1)+'/'+alts.length+'…');try{out.push(await brouter(from,to,prof,a))}catch(e){lastAltError=label+' wariant '+(a+1)+': '+e.message;lastAltRaw=e.message;
+      if(/nie odpowiedział|limit czasu/.test(e.message)){serverSlow=true;break}}}return out}
   async function planRoute(from,to,mode,say){
     if(mode==='fast'){say('Najszybsza: liczę trasę…');return Object.assign(await step('trasa najszybsza',()=>brouter(from,to,'car-fast',0)),{used:'car-fast',note:''})}
     if(mode==='eco'){say('Ekonomiczna: liczę trasę…');return Object.assign(await step('trasa ekonomiczna',()=>brouter(from,to,'car-eco',0)),{used:'car-eco',note:''})}
-    lastAltError='';serverSlow=false;
+    lastAltError='';lastAltRaw='';serverSlow=false;
     // 1) reference route (fastest) - V0.5.5: optional, only used for the detour limit and the comparison
     say('Kręta: trasa odniesienia…');
     let ref=null,refErr='';try{ref=await brouter(from,to,'car-fast',0)}catch(e){refErr=e.message}
+    planDeadline=Date.now()+CURVY_BUDGET_MS; // V0.5.7: overall limit for the curvy part
+    try{return await planCurvy(from,to,say,ref,refErr)}finally{planDeadline=0}}
+  async function planCurvy(from,to,say,ref,refErr){
     // 2) own curvy profile upload
     say('Kręta: wysyłam profil…');
     const up=await uploadCurvyProfile().then(id=>({id}),e=>({err:e.message}));
     const refLen=ref?(ref.length||buildRoute('',ref.pts).total):Infinity;let cands=[],used='',note='';
-    // 3) curvy variants
+    // 3) curvy variants (V0.5.7: profile is uploaded again only when the server reports a profile problem)
     if(up.id){cands=await alternatives(from,to,up.id,say,'profil kręty');
-      if(!cands.length&&!serverSlow){curvyProfileId=null;try{const id=await uploadCurvyProfile();cands=await alternatives(from,to,id,say,'profil kręty (ponownie)')}catch(e){}} // server may have dropped the old profile
+      if(!cands.length&&!serverSlow&&/profile/i.test(lastAltRaw)){curvyProfileId=null;try{const id=await uploadCurvyProfile();cands=await alternatives(from,to,id,say,'profil kręty (ponownie)')}catch(e){}} // server may have dropped the old profile
       if(cands.length)used='własny kręty'}
-    if(!cands.length&&!serverSlow){note='profil kręty odrzucony'+(up.err?' ('+up.err+')':'');
-      for(const fb of CURVY_FALLBACKS){cands=await alternatives(from,to,fb,say,'profil zapasowy '+fb);if(cands.length){used=fb;break}}}
-    if(!cands.length){if(ref)return Object.assign(ref,{used:'car-fast',note:'brak wariantu krętego, pokazano najszybszą'});
+    const why=()=>(up.err?'wysyłanie profilu: '+up.err:lastAltError).slice(0,110);
+    if(!cands.length){note='profil kręty nie zadziałał – '+why();
+      if(!serverSlow)for(const fb of CURVY_FALLBACKS){cands=await alternatives(from,to,fb,say,'profil zapasowy '+fb,1);if(cands.length){used=fb;break}}}
+    if(!cands.length){if(ref)return Object.assign(ref,{used:'car-fast',info:'',note:'brak wariantu krętego, pokazano najszybszą – '+why()});
       throw new Error((lastAltError||('trasa odniesienia: '+refErr))+' – serwer tras jest przeciążony, spróbuj za chwilę lub wybierz bliższy cel')}
     for(const c of cands){c.len=c.length||buildRoute('',c.pts).total;c.curv=curvature(c.pts)}
     const ok=cands.filter(c=>c.len<=refLen*CURVY_MAX_DETOUR);const pool=ok.length?ok:cands;pool.sort((a,b)=>b.curv-a.curv);
@@ -373,7 +386,7 @@
     finally{clearInterval(tick);planBusy=false;if(go)go.disabled=false}}
   // V0.5.6: builds the route from one variant, fills missing heights, draws it and saves it
   async function showOption(opt,mode,destName,fit,say){
-    const r=buildRoute(MODE_NAMES[mode]+(mode==='curvy'?' ('+opt.used+')':'')+' → '+destName,opt.pts);if(Number.isFinite(opt.time))r.duration=opt.time;if(opt.info)r.info=opt.info;
+    const r=buildRoute(MODE_NAMES[mode]+(mode==='curvy'?' ('+opt.used+')':'')+' → '+destName,opt.pts);if(Number.isFinite(opt.time))r.duration=opt.time;r.info=[opt.info,opt.note].filter(Boolean).join(' • ')||undefined; // V0.5.7: fallback reason visible in the profile panel
     await fillElevations(r,f=>{if(say)say('Wysokości z terenu '+Math.round(f*100)+'%')});setRoute(r,fit);saveRoute();return r}
   function choicesBox(){let b=document.getElementById('xj6-plan-choices');if(!b&&planPanel){b=el('div','margin-top:6px');b.id='xj6-plan-choices';const m=document.getElementById('xj6-plan-msg');if(m&&m.after)m.after(b);else planPanel.append(b)}return b}
   function clearChoices(){const b=document.getElementById('xj6-plan-choices');if(b)b.textContent=''}
