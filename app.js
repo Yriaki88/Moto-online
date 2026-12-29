@@ -93,6 +93,7 @@
   // Import a GPX file, draw the route colored by elevation, show the elevation profile and distance / time to the end.
   const ROUTE_KEY='xj6-pwa-route',ROUTE_AVG_KMH=60,ROUTE_OFF_M=300,ELEV_STEP_M=100,ASC_STEP_M=10;
   let route=null; // {name, pts:[[lon,lat,ele]], cum:[m], total, min, max, ascent, duration?}
+  let fuelMarkers=[],fuelLimitIdx=-1; // V0.6.1: declared early - the profile drawing uses it while a saved route is loaded at start-up
   let routeIdx=-1; // index of the route point nearest to the current GPS position (-1 = off route / unknown)
   function hav(a,b){const R=6371000,r=Math.PI/180,dLat=(b[1]-a[1])*r,dLon=(b[0]-a[0])*r;const s=Math.sin(dLat/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.min(1,Math.sqrt(s)))}
   // Simple text parser (no DOMParser needed): track points, else route points, else waypoints
@@ -544,7 +545,6 @@
     rainBox.textContent='☔ '+RAIN_NAMES[hit.cls]+(hit.d<500?' – jesteś w strefie opadów':' za ~'+Math.max(1,Math.round(hit.eta/60))+' min ('+fmtKm(hit.d)+')');
     if(wasHidden&&navigator.vibrate)try{navigator.vibrate([200,100,200])}catch(e){}}
   // ---- 4) Fuel range on the route + fuel stations near the end of the safe range ----
-  let fuelMarkers=[],fuelLimitIdx=-1;
   function safeRangeM(){const f=Number(cfg.fuel),t=Number(cfg.tank),r=Number(cfg.reserve);return f>0&&t>r?(t-r)/f*100*1000:Infinity}
   function clearFuel(){for(const m of fuelMarkers)try{m.remove()}catch(e){}fuelMarkers=[];fuelLimitIdx=-1}
   async function fuelPlan(){clearFuel();if(!route)return;const R=safeRangeM();if(!(R<route.total))return;   // assumes a full tank at the route start
