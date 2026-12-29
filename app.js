@@ -66,7 +66,7 @@
   }
   $('btn3d').addEventListener('click',()=>{mode3d=!mode3d;try{localStorage.setItem('xj6-pwa-3d',mode3d?'1':'0')}catch(e){}updateModeButton();applyMode(true)});
   // Follow mode: dragging the map stops following, the ◎ button resumes it
-  function setFollow(v){follow=v;$('btnFollow').hidden=v;if(v&&map&&last)map.easeTo({center:[last.longitude,last.latitude],zoom:Math.max(map.getZoom(),mode3d?ZOOM_FOLLOW:12),pitch:mode3d?PITCH_3D:0,duration:600})}
+  function setFollow(v){follow=v;$('btnFollow').hidden=v;try{dimUpdate()}catch(e){}if(v&&map&&last)map.easeTo({center:[last.longitude,last.latitude],zoom:Math.max(map.getZoom(),mode3d?ZOOM_FOLLOW:12),pitch:mode3d?PITCH_3D:0,duration:600})}
   $('btnFollow').addEventListener('click',()=>setFollow(true));
   // ---- Terrain altitude fallback (V0.3) ----
   // Reads elevation directly from a Mapterhorn terrarium tile, independent of 2D/3D mode
@@ -229,7 +229,7 @@
     for(let i=0;i<route.pts.length;i++){const d=hav(me,route.pts[i]);if(d<bd){bd=d;best=i}}
     routeNear=best;routeNearD=bd;const idx=bd<=ROUTE_OFF_M?best:-1;if(idx>=0)lastOnIdx=idx;if(idx!==routeIdx){routeIdx=idx;drawProfile()}updateRouteFields()}
   function saveRoute(){try{localStorage.setItem(ROUTE_KEY,JSON.stringify({name:route.name,info:route.info||null,duration:route.duration||null,man:route.man||null,pts:route.pts.map(p=>[+p[0].toFixed(6),+p[1].toFixed(6),Number.isFinite(p[2])?Math.round(p[2]*10)/10:null])}))}catch(e){status('Trasa wczytana, ale za duża do zapamiętania po zamknięciu aplikacji')}}
-  function setRoute(r,fit){route=r;routeIdx=-1;lastOnIdx=0;clearRejoin();pickIdx=-1;if(pickMarker){try{pickMarker.remove()}catch(e){}pickMarker._map=null}elevStats(route);drawRouteOnMap(fit);drawProfile();updateRouteFields();if(last)routeProgress(last);updateRouteButtons();onRouteSet()}
+  function setRoute(r,fit){route=r;routeIdx=-1;if(typeof vReset==='function')vReset();lastOnIdx=0;clearRejoin();pickIdx=-1;if(pickMarker){try{pickMarker.remove()}catch(e){}pickMarker._map=null}elevStats(route);drawRouteOnMap(fit);drawProfile();updateRouteFields();if(last)routeProgress(last);updateRouteButtons();onRouteSet()}
   function clearRoute(){route=null;clearPick();removeAlts();clearFuel();clearRejoin();clearPoi();planVia=[];renderVia();lastOnIdx=0;destFlag();showRain(null);routeIdx=-1;try{localStorage.removeItem(ROUTE_KEY)}catch(e){}removeRouteFromMap();drawProfile();updateRouteFields();updateRouteButtons()}
   async function importGpxText(text){const g=parseGpx(text);if(g.pts.length<2){alert('W pliku nie ma trasy (brak punktów trkpt / rtept / wpt).');return false}
     const r=buildRoute(g.name,g.pts);status('Trasa: '+g.pts.length+' punktów, '+fmtKm(r.total));
@@ -591,7 +591,10 @@
       if(!Number.isFinite(i)||i<=0||i>=n||c===1)continue;const t=TURN[c]||['↑','dalej'];out.push({i,s:t[0],t:t[1]+(c>=14&&ex>0?', zjazd '+ex:'')})}
     return out.sort((a,b)=>a.i-b.i)}
   let navBox=null;
-  function navUpdate(){if(!navBox)navBox=fixedBox('xj6-nav','position:fixed;left:12px;top:44px;z-index:25;min-width:180px;max-width:320px;background:rgba(16,41,34,.85);color:#fff;border:1px solid rgba(120,200,255,.5);border-radius:12px;padding:8px 12px;font:600 15px system-ui,sans-serif;display:flex;gap:10px;align-items:center');
+  // V0.6.7: speaker icon (voice on / off) added after every refresh of the navigation box
+  function navUpdate(){navUpdate0();if(navBox&&navBox.style.display!=='none'){const v=document.createElement('span');v.id='xj6-voice';v.textContent=voiceOn?'🔊':'🔇';v.title=voiceOn?'Wyłącz komunikaty głosowe':'Włącz komunikaty głosowe';v.style.cssText='margin-left:auto;font-size:22px;cursor:default;padding:0 2px';navBox.append(v)}}
+  function navUpdate0(){try{dimUpdate()}catch(e){}if(!navBox){navBox=fixedBox('xj6-nav','position:fixed;left:12px;top:44px;z-index:25;min-width:180px;max-width:320px;background:rgba(16,41,34,.85);color:#fff;border:1px solid rgba(120,200,255,.5);border-radius:12px;padding:8px 12px;font:600 15px system-ui,sans-serif;display:flex;gap:10px;align-items:center');
+      navBox.addEventListener('click',e=>{if(e.target&&e.target.id==='xj6-voice')setVoice(!voiceOn)})}
     if(!route||planPanel&&!planPanel.hidden){navBox.hidden=true;navBox.style.display='none';return}
     navBox.hidden=false;navBox.style.display='flex';
     const dest=(route.name||'').split('→').pop().trim();
@@ -807,11 +810,78 @@
     const poi=mk('xj6-btn-poi','📍','Miejsca przy trasie (paliwo, biwak, nocleg, jedzenie)',()=>showPoiPanel(!poiPanelOpen()));
     const bt=()=>bldOn?'Ukryj budynki 3D':'Pokaż budynki 3D';
     const bld=mk('xj6-btn-bld','🏢',bt(),b=>{setBuildings(!bldOn);paintToggle(b,bldOn);b.title=bt();b.setAttribute('aria-label',bt())});paintToggle(bld,bldOn);
-    ref.before(lay,bld,wind,poi)}
+    // V0.6.7: side-by-side rows, so the column is not taller (the follow button stays visible)
+    const row=(...b)=>{const w=document.createElement('div');w.className='xj6-row';w.style.cssText='display:flex;flex-direction:row-reverse;gap:8px;overflow:visible;align-items:center';w.append(...b);return w};
+    ref.before(row(lay,bld),wind,poi);
+    const rec=mk('xj6-btn-rec','REC','Zapis przejechanej trasy – start / stop',()=>recToggle());rec.style.fontSize='13px';rec.style.fontWeight='800';
+    if(btnGpx){const g=row();btnGpx.before(g);g.append(btnGpx,rec)}else ref.after(rec);
+    recPaint();
+    // V0.6.7: column buttons get a common class for dimming during navigation
+    const cls=ref.className;for(const b of document.querySelectorAll('button'))if(b.className===cls||['btn3d','btnFollow','btnRadar'].includes(b.id))b.classList.add('xj6-colbtn');
+    for(const b of document.querySelectorAll('.xj6-colbtn'))b.addEventListener('pointerdown',undimBriefly);
+    dimUpdate()}
   function paintToggle(b,on){b.style.opacity=on?'1':'.6';b.style.boxShadow=on?'inset 0 0 0 3px #7dff9a':'';b.setAttribute('aria-pressed',on?'true':'false')}
+  // ===== V0.6.7 =====
+  // ---- Buttons half transparent while navigating (route set, planner / POI closed, map follows you); a tap shows them for 6 s ----
+  (function dimCss(){try{const st=document.createElement('style');st.textContent='.xj6-colbtn{transition:opacity .3s}body.xj6-dim:not(.xj6-undim) .xj6-colbtn{opacity:.45!important}';document.head.append(st)}catch(e){}})();
+  let undimTimer=null;
+  function undimBriefly(){document.body.classList.add('xj6-undim');clearTimeout(undimTimer);undimTimer=setTimeout(()=>document.body.classList.remove('xj6-undim'),6000)}
+  function dimUpdate(){const on=!!route&&follow&&!(planPanel&&!planPanel.hidden)&&!(poiPanel&&!poiPanel.hidden);document.body.classList.toggle('xj6-dim',on)}
+  // ---- Screen stays on (Screen Wake Lock API; re-requested when the app comes back to the front) ----
+  let wakeLock=null;
+  async function keepAwake(){try{if(!navigator.wakeLock||document.hidden||wakeLock)return;wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener&&wakeLock.addEventListener('release',()=>{wakeLock=null})}catch(e){wakeLock=null}}
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)keepAwake()});document.addEventListener('pointerdown',keepAwake);
+  // ---- Voice guidance (speechSynthesis, Polish). First message: distance to the first manoeuvre, then Google-Maps-like at 2 km, 500 m and "now" ----
+  let voiceOn=true;try{voiceOn=localStorage.getItem('xj6-pwa-voice')!=='0'}catch(e){}
+  let vState={key:null,stage:0,started:false,off:false,arrived:false},voiceLog=[];
+  function vReset(){vState={key:null,stage:0,started:false,off:false,arrived:false}}
+  function say(t){voiceLog.push(t);if(voiceLog.length>50)voiceLog.shift();if(!voiceOn||typeof speechSynthesis==='undefined'||typeof SpeechSynthesisUtterance==='undefined')return;
+    try{const u=new SpeechSynthesisUtterance(t);u.lang='pl-PL';u.rate=1.05;speechSynthesis.speak(u)}catch(e){}}
+  // iPhone: speech must be unlocked by a first tap
+  document.addEventListener('pointerdown',function unlock(){try{if(typeof speechSynthesis!=='undefined'){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}}catch(e){}document.removeEventListener('pointerdown',unlock)});
+  function speakDist(d){if(d<1000){const r=d<300?Math.round(d/50)*50:Math.round(d/100)*100;return 'za '+Math.max(50,r)+' metrów'}
+    const km=d/1000;if(km<10){const v=Math.round(km*2)/2;if(v===1)return 'za 1 kilometr';return 'za '+String(v).replace('.',',')+(Number.isInteger(v)?(v<5?' kilometry':' kilometrów'):' kilometra')}return 'za '+Math.round(km)+' kilometrów'}
+  const ORD=['','pierwszym','drugim','trzecim','czwartym','piątym','szóstym','siódmym','ósmym'];
+  function phrase(m){if(!m)return 'dojedziesz do celu';const t=m.t||'';if(/^rondo/.test(t)){const ex=/zjazd (\d+)/.exec(t);return ex&&ORD[+ex[1]]?'na rondzie zjedź '+ORD[+ex[1]]+' zjazdem':'jedź przez rondo'}
+    if(/^(w |lekko|ostro)/.test(t))return 'skręć '+t;return t}
+  function nowDist(){const v=last&&Number.isFinite(last.speed)&&last.speed>0?last.speed:12;return Math.max(60,v*7)}
+  function vThresholds(){return[2000,500,nowDist()]}
+  function vStageOf(d){const T=vThresholds();let s=-1;for(let i=0;i<T.length;i++)if(d<=T[i])s=i;return s} // -1 = farther than 2 km
+  function vText(m,d,s){if(s>=2)return m?'Teraz '+phrase(m):'Za chwilę cel podróży';const p=phrase(m);return speakDist(d).replace(/^za/,'Za')+' '+p}
+  function announce(key,m,d){const s=vStageOf(d);
+    if(key!==vState.key){vState.key=key;vState.stage=s+1;if(s>=1)say(vText(m,d,s));return} // new manoeuvre already within 500 m: say it at once
+    if(s>=vState.stage){say(vText(m,d,s));vState.stage=s+1}}
+  function voiceUpdate(){if(!route||!last||(planPanel&&!planPanel.hidden))return;
+    if(routeIdx<0){if(!vState.started)return;if(!vState.off){vState.off=true;vState.key=null;say('Zjechałeś z trasy. Wyznaczam drogę powrotną.')}
+      if(rejoin){const me=[last.longitude,last.latitude];let k=0,bd=Infinity;for(let i=0;i<rejoin.pts.length;i++){const d=hav(me,rejoin.pts[i]);if(d<bd){bd=d;k=i}}
+        const m=rejoin.man.find(x=>x.i>k);if(m)announce('r'+rejoin.ti+'-'+m.i,m,rejoin.cum[m.i]-rejoin.cum[k])}return}
+    if(vState.off){vState.off=false;vState.key=null;say('Wróciłeś na trasę.')}
+    const m=(route.man||[]).find(x=>x.i>routeIdx),dEnd=route.total-route.cum[routeIdx];
+    if(!vState.started){vState.started=true;const d=m?route.cum[m.i]-route.cum[routeIdx]:dEnd;
+      say(m?'Ruszamy. Pierwszy manewr '+speakDist(d)+': '+phrase(m)+'.':'Ruszamy. Jedź prosto, cel '+speakDist(dEnd)+'.');vState.key=m?'m'+m.i:'end';vState.stage=vStageOf(d)+1;return}
+    if(dEnd<40){if(!vState.arrived){vState.arrived=true;say('Jesteś u celu.')}return}
+    if(m)announce('m'+m.i,m,route.cum[m.i]-route.cum[routeIdx]);else announce('end',null,dEnd)}
+  function setVoice(v){voiceOn=v;try{localStorage.setItem('xj6-pwa-voice',v?'1':'0')}catch(e){}if(!v&&typeof speechSynthesis!=='undefined')try{speechSynthesis.cancel()}catch(e){}navUpdate()}
+  // ---- Track recording: REC button left of GPX; points every 10 m (accuracy up to 50 m), saved as you ride, GPX download on stop ----
+  const REC_KEY='xj6-pwa-rec';let recOn=false,recPts=[],recStart=0;
+  try{const r=JSON.parse(localStorage.getItem(REC_KEY)||'null');if(r&&r.on&&Array.isArray(r.pts)){recOn=true;recPts=r.pts;recStart=r.start||Date.now()}}catch(e){}
+  function recSave(){try{localStorage.setItem(REC_KEY,JSON.stringify({on:recOn,start:recStart,pts:recPts}))}catch(e){}}
+  function recLen(){let m=0;for(let i=1;i<recPts.length;i++)m+=hav(recPts[i-1],recPts[i]);return m}
+  function recPaint(){const b=document.getElementById('xj6-btn-rec');if(!b)return;b.style.background=recOn?'#d93025':'';b.style.color=recOn?'#fff':'';
+    b.textContent=recOn?'● '+(recLen()/1000).toFixed(1).replace('.',','):'REC';b.title=recOn?'Zapis trwa – dotknij, aby zakończyć i pobrać GPX':'Zapis przejechanej trasy – start';b.setAttribute('aria-pressed',recOn?'true':'false')}
+  function recFix(c){if(!recOn||!c||!(c.accuracy<=50))return;const p=[+c.longitude.toFixed(6),+c.latitude.toFixed(6),Number.isFinite(c.altitude)?Math.round(c.altitude):null,Date.now()];
+    if(recPts.length&&hav(recPts[recPts.length-1],p)<10)return;recPts.push(p);if(recPts.length%10===0)recSave();if(recPts.length%5===0)recPaint()}
+  function recGpx(){const iso=t=>new Date(t).toISOString();let x='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="XJ6 Navigator" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>XJ6 '+iso(recStart)+'</name><trkseg>\n';
+    for(const p of recPts)x+='<trkpt lat="'+p[1]+'" lon="'+p[0]+'">'+(p[2]!=null?'<ele>'+p[2]+'</ele>':'')+'<time>'+iso(p[3])+'</time></trkpt>\n';return x+'</trkseg></trk>\n</gpx>\n'}
+  function recFileName(){const d=new Date(recStart),z=v=>String(v).padStart(2,'0');return 'XJ6_trasa_'+d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate())+'_'+z(d.getHours())+z(d.getMinutes())+'.gpx'}
+  function recDownload(){const blob=new Blob([recGpx()],{type:'application/gpx+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=recFileName();document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000)}
+  function recToggle(){if(!recOn){recOn=true;recPts=[];recStart=Date.now();if(last)recFix(last);recSave();recPaint();status('Zapis trasy włączony');return}
+    if(!confirm('Zakończyć zapis i pobrać plik GPX ('+(recLen()/1000).toFixed(1).replace('.',',')+' km)?'))return;
+    recOn=false;if(recPts.length>=2)recDownload();else alert('Za mało punktów – trasa nie została zapisana.');recPts=[];try{localStorage.removeItem(REC_KEY)}catch(e){}recPaint()}
+  window.XJ6_v067={say,voiceUpdate,speakDist,phrase,get voiceLog(){return voiceLog},setVoice,recToggle,recGpx,get recPts(){return recPts},dimUpdate,keepAwake,get wake(){return wakeLock}};
   // ---- hooks used by the existing code ----
   function onRouteSet(){fuelPlan();destFlag();navUpdate();trendUpdate();rainLast=0;rainLastC=-1;rainCheck(true);if(poiOn)poiSearch()}
-  function onFix(){navUpdate();trendUpdate();rainCheck(false)}
+  function onFix(){navUpdate();voiceUpdate();trendUpdate();rainCheck(false);recFix(last)}
   window.XJ6_v066={setBuildings,get bldOn(){return bldOn}};
   window.XJ6_v062={rejoinRequest,rejoinTarget,clearRejoin,get rejoin(){return rejoin},get lastOnIdx(){return lastOnIdx},rainCheck,get rainLastC(){return rainLastC}};
   window.XJ6_v060={hintsToMan,navUpdate,trendUpdate,rainCheck,showRain,fuelPlan,safeRangeM,setWind,setSatellite,get radarData(){return radarData},set radarData(v){radarData=v}}; // exposed for testing
